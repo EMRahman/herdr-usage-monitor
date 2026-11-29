@@ -6,8 +6,8 @@
 //
 // It writes docs/herdr-app-allowances.png, docs/herdr-app-burndown.png,
 // docs/herdr-app-historical.png and docs/herdr-app-sidebar.png (the readout, at 2x), and repaints
-// two cards inside herdr-app/preview.png: Allowances, which features the Untapped panel with the
-// resets you hold, and Burndown. The rest of the preview (its paper, headline, the "spare at this
+// two cards inside herdr-app/preview.png: Allowances, which features Claude's card with its
+// Suggestion, and Burndown. The rest of the preview (its paper, headline, the "spare at this
 // pace" callout, and the compact History card) is a fixed design and stays as it is.
 //
 // Nothing real is read or changed. The window gets its own Herdr home, terminal core, data and
@@ -36,11 +36,19 @@ const PREVIEW: Record<string, Array<{ from: number[]; scale: number; at: number[
   burndown: [{ from: [109, 196, 486, 156], scale: 0.825, at: [607.025, 256.15] }], // Claude 5h session
 };
 
-// The preview's Allowances card shows the Untapped panel, drawn in a dialog narrowed to about the
-// card's width (this share of the window). `from` is inside the panel's border in that shot; the
-// card's slot is cleared to its own background (`sample`) first, then the panel goes in its middle.
-const RESETS_DIALOG = 0.34;
-const RESETS = { from: [596, 163, 548, 263], scale: 0.8, at: [85.3, 271.8], clear: [81, 261, 446, 232], sample: [80, 380] };
+// The preview's Allowances card shows Claude's card, drawn in a dialog narrowed to about the
+// card's width (this share of the window). The card is too tall for the slot, so two of its strips
+// go in, one under the other: its title and windows, then its Suggestion, leaving out the resets
+// and credits between them. Each `from` is inside the card's border in that shot, at the same x
+// and width. The slot is cleared to its own background (`sample`) first, then the strips are
+// centered in it.
+const ALLOWANCES_DIALOG = 0.34;
+const ALLOWANCES = {
+  strips: [[596, 166, 548, 254], [596, 638, 548, 56]],
+  scale: 0.73,
+  clear: [81, 261, 446, 232],
+  sample: [80, 380],
+};
 
 const need = (name: string) => {
   const found = Bun.which(name);
@@ -123,24 +131,32 @@ async function waitForWindow() {
   throw new Error("The Herdr window didn't start within 30 seconds.");
 }
 
-// The Untapped panel, with the resets you hold, into the preview's Allowances card.
-async function capturePreviewResets() {
+// Claude's card, with its Suggestion, into the preview's Allowances card.
+async function capturePreviewAllowances() {
   const manifestFile = join(mod, "mod.json");
   const manifest = readFileSync(manifestFile, "utf8");
-  writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(manifest), overlay: { width: RESETS_DIALOG, height: 0.9 } }));
+  writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(manifest), overlay: { width: ALLOWANCES_DIALOG, height: 0.9 } }));
   writeFileSync(join(mod, "main.js"), mainFor("allowances"));
   await Bun.sleep(1000);
   run(herdr, "do", "mod.open", "--name", "usage-monitor");
   await Bun.sleep(3000);
   const problems = errors();
   if (problems.length) throw new Error(`Herdr reported: ${JSON.stringify(problems)}`);
-  const shot = join(root, "resets.png");
+  const shot = join(root, "allowances-narrow.png");
   run(herdr, "shot", shot);
   run(herdr, "do", "mod.open", "--name", "usage-monitor");
   writeFileSync(manifestFile, manifest);
   const img = join(root, "img");
-  run(img, "fill", preview, ...RESETS.clear.map(String), ...RESETS.sample.map(String));
-  run(img, "paste", shot, ...RESETS.from.map(String), String(RESETS.scale), ...RESETS.at.map(String), preview);
+  const { strips, scale, clear, sample } = ALLOWANCES;
+  run(img, "fill", preview, ...clear.map(String), ...sample.map(String));
+  const [, , width] = strips[0];
+  const height = strips.reduce((sum, [, , , h]) => sum + h, 0) * scale;
+  const x = clear[0] + (clear[2] - width * scale) / 2;
+  let y = clear[1] + (clear[3] - height) / 2;
+  for (const strip of strips) {
+    run(img, "paste", shot, ...strip.map(String), String(scale), String(x), String(y), preview);
+    y += strip[3] * scale;
+  }
 }
 
 // The readout sits in the sidebar of the layout the installer makes. The installer copies the
@@ -203,7 +219,7 @@ try {
   await capture("allowances");
   await capture("burndown");
   await capture("historical");
-  await capturePreviewResets();
+  await capturePreviewAllowances();
   console.log(`Updated ${preview}`);
   await captureSidebar();
 } finally {
