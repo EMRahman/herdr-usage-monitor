@@ -4143,7 +4143,9 @@ function clampWidth(width) {
 function wrap(text, width, indent = "") {
   const lines = [];
   let line = "";
-  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+  const room = Math.max(1, width - indent.length);
+  const words = String(text).split(/\s+/).filter(Boolean).flatMap((word) => word.match(new RegExp(`.{1,${room}}`, "g")) ?? []);
+  for (const word of words) {
     const prefix = lines.length ? indent : "";
     if (line && prefix.length + line.length + 1 + word.length > width) {
       lines.push(prefix + line);
@@ -4166,7 +4168,8 @@ function resetText(resetsAt, now) {
 function windowLines(w, width, now) {
   const lightWord = LIGHT_WORD[w.light];
   const pct = `${Math.round(w.leftPct)}%`.padStart(4);
-  const lines = [`  ${shortLabel(w.label)}${lightWord ? ` \xB7 ${lightWord}` : ""}`];
+  const head = `${shortLabel(w.label)}${lightWord ? ` \xB7 ${lightWord}` : ""}`;
+  const lines = wrap(head, width - 2, "    ").map((l, i) => i ? l : `  ${l}`);
   lines.push(`  ${bar(w.leftPct, Math.max(6, width - 2 - 2 - 5))} ${pct}`);
   const reset = resetText(w.resetsAt, now);
   if (reset)
@@ -4296,7 +4299,7 @@ No allowance readings yet. Open Herdr with Usage Monitor installed, or sign in t
     lines.push("", "Some providers couldn't be read this time.");
   const charts = graph ? burndowns.filter((c) => !only || c.provider === only || only === "agy" && c.provider === "antigravity").sort((a, b) => rank(a.provider) - rank(b.provider) || a.provider.localeCompare(b.provider) || String(a.group ?? "").localeCompare(String(b.group ?? "")) || a.length - b.length) : [];
   if (charts.length) {
-    lines.push("", "-".repeat(w), "Burndown  # left  . even pace  ^ now");
+    lines.push("", "-".repeat(w), ...wrap("Burndown  # left  . even pace  ^ now", w));
     for (const chart of charts)
       lines.push("", ...graphLines(chart, w, now));
   }

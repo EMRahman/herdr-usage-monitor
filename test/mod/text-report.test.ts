@@ -88,6 +88,18 @@ describe("text report", () => {
     expect(advice(first)).not.toBe(advice(second));
   });
 
+  test("wraps long limit headings and account names to the narrowest width", () => {
+    const report = { ...REPORT, others: [
+      { id: "cursor", account: "someone.with.a.long.address@example.com", plan: null, problem: null,
+        windows: [{ kind: "month", scope: "Cursor models", used_percent: 10, resets_at: at(20 * DAY) }] },
+      { id: "cursor", account: "b@x", plan: null, problem: null,
+        windows: [{ kind: "month", scope: "Cursor models", used_percent: 10, resets_at: at(20 * DAY) }] },
+    ] };
+    const out = textReport({ report, now, width: 28, graph: false, provider: "cursor" });
+    expect(out).toContain("month · Cursor models");
+    for (const line of out.split("\n")) expect(line.length).toBeLessThanOrEqual(28);
+  });
+
   test("names the account on a chart when a provider has several", () => {
     const lines = graphLines({ ...CHART, provider: "cursor", accountLabel: "b@x" }, 60, now);
     expect(lines[0]).toStartWith("Cursor · b@x · 5h session");
@@ -110,6 +122,9 @@ describe("text report", () => {
 
   test("adds graphs after the status and survives no readings", () => {
     const out = textReport({ report: REPORT, burndowns: [CHART], now });
+    for (const line of textReport({ report: REPORT, burndowns: [CHART], now, width: 28 }).split("\n")) {
+      expect(line.length).toBeLessThanOrEqual(28);
+    }
     expect(out).toContain("Burndown");
     expect(out.indexOf("Burndown")).toBeGreaterThan(out.indexOf("Codex (plus)"));
     expect(textReport({ report: null, now })).toContain("No allowance readings yet");
