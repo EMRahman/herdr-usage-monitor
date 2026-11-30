@@ -61,7 +61,7 @@ Claude · 5h session: 52% left · on pace
    8:20 AM                       1:20 PM
 ```
 
-`/um codex` shows one provider, `/um brief` leaves out the graphs, `/um refresh` asks every provider now, and `/um wide` widens it to 80 columns. Agents can also run it on their own when you ask how much allowance is left. Pass `--no-skill` to the installer to leave the skills out.
+`/um codex` shows one provider, `/um status` or `/um brief` shows the limits, pace and resets without the graphs, `/um refresh` asks every provider now, and `/um wide` widens it to 80 columns. Agents can also run it on their own when you ask how much allowance is left. Pass `--no-skill` to the installer to leave the skills out.
 
 The terminal plugin has been retired. If you installed it, remove its status command and shortcut from your terminal Herdr config and stop any linked plugin or standalone poller.
 

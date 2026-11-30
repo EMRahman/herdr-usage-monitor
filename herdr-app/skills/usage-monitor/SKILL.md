@@ -17,7 +17,8 @@ after it picks options:
 - nothing: every provider, with graphs;
 - a provider name (`claude`, `codex`, `antigravity` or `agy`, `cursor`, `copilot`, `grok`,
   `opencode`): only that one, as `--provider=<id>`;
-- `status`, `brief` or `no graph`: add `--no-graph`;
+- `status` or `brief` (also `no graph`): the limits, pace and resets without the burndown graphs,
+  as `--no-graph`;
 - `refresh` or `now`: add `--refresh`, which asks every provider now instead of using readings
   under a few minutes old;
 - `wide` or a number: `--width=80` or `--width=<number>` (default 40, for phones).
