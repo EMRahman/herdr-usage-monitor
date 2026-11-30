@@ -100,13 +100,20 @@ export function statusLines(report, now, width) {
   const contract = windowsContract(report, now);
   const lines = [];
   const seenResets = new Set();
+  // Providers reporting more than one account name the account in each heading.
+  const accounts = new Map();
+  for (const pool of contract.pools) {
+    if (!accounts.has(pool.provider)) accounts.set(pool.provider, new Set());
+    accounts.get(pool.provider).add(pool.account);
+  }
   for (const pool of contract.pools) {
     const base = pool.provider;
     // A provider can report several accounts (in report.others): judge each by its own readings.
     const own = forAccount(report, base, pool.account);
-    const title = pool.name ? `${providerName(base)} · ${pool.name}` : providerName(base);
+    const account = accounts.get(base).size > 1 ? pool.account || "Another account" : null;
+    const title = [providerName(base), pool.name, account].filter(Boolean).join(" · ");
     const plan = pool.plan ? ` (${pool.plan})` : "";
-    lines.push("", `${title}${plan}`);
+    lines.push("", ...wrap(`${title}${plan}`, width, "  "));
     if (!pool.windows.length) {
       const problem = (own.others ?? []).find((p) => p.id === base)?.problem;
       lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
@@ -145,7 +152,7 @@ export function graphLines(chart, width, now) {
   const span = chart.end - chart.start;
   const lightInfo = light({ remaining: chart.left, resetsAt: chart.reset, length: chart.length, now });
   const lightWord = LIGHT_LABEL[lightInfo.level]?.toLowerCase();
-  const name = [providerName(chart.provider), chart.group, shortLabel(chart.label)].filter(Boolean).join(" · ");
+  const name = [providerName(chart.provider), chart.group, chart.accountLabel, shortLabel(chart.label)].filter(Boolean).join(" · ");
   const head = `${name}: ${Math.round(chart.left)}% left${lightWord ? ` · ${lightWord}` : ""}`;
   const lines = wrap(head, width, "  ");
 

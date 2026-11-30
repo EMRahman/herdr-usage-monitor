@@ -81,6 +81,25 @@ export function labelAccounts(charts: Burndown[], names: Map<string, string>): B
   });
 }
 
+/** Charts of the accounts the report has, dropping other accounts' history for those providers.
+ *  A provider in report.others can report several accounts: each one's charts are kept. */
+export function reportedCharts(charts: Burndown[], report: FullReport | null | undefined): Burndown[] {
+  const active = new Map<string, Set<string>>();
+  const providers: Array<[string, string | undefined]> = [
+    ["claude", report?.claude?.account], ["codex", report?.codex?.account],
+    ["antigravity", report?.antigravity?.account],
+    ...(report?.others ?? []).map((p): [string, string | undefined] => [p.id, p.account]),
+  ];
+  for (const [provider, account] of providers) {
+    const id = accountId(account);
+    if (!id) continue;
+    if (!active.has(provider)) active.set(provider, new Set());
+    active.get(provider)!.add(id);
+  }
+  return charts.filter((chart) => !chart.account || !active.has(chart.provider)
+    || active.get(chart.provider)!.has(chart.account));
+}
+
 /** Every limit in a report, as samples. A report can carry older figures for a provider that
  *  wasn't read this time; recordReport uses read_at to tell them apart. */
 export function samplesFrom(report: FullReport): Sample[] {

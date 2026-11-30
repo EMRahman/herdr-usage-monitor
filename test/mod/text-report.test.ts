@@ -79,11 +79,22 @@ describe("text report", () => {
     });
     const out = textReport({ report: { ...REPORT, others: [account("a@x", 99), account("b@x", 1)] }, now, graph: false,
       provider: "cursor", width: 60 });
+    expect(out).toContain("Cursor · a@x");
+    expect(out).toContain("Cursor · b@x");
     const [first, second] = out.split("\nCursor").slice(1);
     expect(first).toContain("1%");
     expect(second).toContain("99%");
     const advice = (part: string) => part.split("\n").find((line) => line.trim().startsWith(">"));
     expect(advice(first)).not.toBe(advice(second));
+  });
+
+  test("names the account on a chart when a provider has several", () => {
+    const lines = graphLines({ ...CHART, provider: "cursor", accountLabel: "b@x" }, 60, now);
+    expect(lines[0]).toStartWith("Cursor · b@x · 5h session");
+  });
+
+  test("names the account only when a provider has several", () => {
+    expect(textReport({ report: REPORT, now, graph: false })).not.toContain("me@example.com");
   });
 
   test("fits a weekly graph's ends within the narrowest width, across a new year", () => {

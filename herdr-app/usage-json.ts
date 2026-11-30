@@ -1,7 +1,7 @@
 // JSON bridge for the desktop mod.
 import { fetchDetailedReport, getCachedReport, getRateLimitsAsync } from "../src/fetcher.ts";
 import { readHistorical, type Horizon } from "../src/history/historical.ts";
-import { accountId, accountNames, labelAccounts, readBurndowns, recordReport } from "../src/history/burndown.ts";
+import { accountId, accountNames, labelAccounts, readBurndowns, recordReport, reportedCharts } from "../src/history/burndown.ts";
 import { latestModelActivity, readPrompts, readModelUsage, syncModelUsage } from "../src/history/model-usage.ts";
 import { planProviderRefreshes } from "../src/refresh-policy.ts";
 import { formatSummary, summaryParts } from "../src/usage-summary.ts";
@@ -116,14 +116,7 @@ if (text) {
   const now = Date.now();
   let charts: ReturnType<typeof readBurndowns> = [];
   try {
-    // Only the signed-in account's charts, when a provider's history holds more than one.
-    const active = new Map<string, string | undefined>([
-      ["claude", accountId(report?.claude?.account)], ["codex", accountId(report?.codex?.account)],
-      ["antigravity", accountId(report?.antigravity?.account)],
-      ...(report?.others ?? []).map((provider) => [provider.id, accountId(provider.account)] as [string, string | undefined]),
-    ]);
-    charts = readBurndowns(undefined, now).filter((chart) => !chart.account || !active.get(chart.provider)
-      || chart.account === active.get(chart.provider));
+    charts = labelAccounts(reportedCharts(readBurndowns(undefined, now), report), accountNames(report));
   } catch (error) {
     console.warn("Couldn't read allowance history:", error instanceof Error ? error.message : error);
   }

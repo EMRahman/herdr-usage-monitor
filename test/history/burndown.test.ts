@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openHistoryDatabase } from "../../src/history/db.ts";
 import type { FullReport } from "../../src/fetcher.ts";
-import { BUCKETS, accountId, burndowns, labelAccounts, readBurndowns, readHistory, recordReport, runs, samplesFrom, type Entry } from "../../src/history/burndown.ts";
+import { BUCKETS, accountId, burndowns, labelAccounts, readBurndowns, readHistory, recordReport, reportedCharts, runs, samplesFrom, type Entry } from "../../src/history/burndown.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -293,5 +293,26 @@ describe("burndowns", () => {
     const [chart] = burndowns([entry(NOW - 10 * MINUTE, { p: "antigravity", g: "Claude", w: "5h limit", left: 100, reset })], NOW);
     expect(chart!.reset).toBeNull();
     expect(chart!.start).toBe(NOW);
+  });
+});
+
+describe("reportedCharts", () => {
+  const chart = (provider: string, account?: string) => ({
+    provider, ...(account ? { account: accountId(account) } : {}), label: "Weekly", length: 7 * 86_400_000,
+    start: 0, end: 1, left: 50, reset: null, runs: [],
+  });
+  const generic = (account: string) => ({ id: "cursor", account, plan: null, problem: null, windows: [] });
+
+  test("keeps every reported account of a provider, and drops accounts not reported", () => {
+    const report = { timestamp: 0, claude: { account: "me@x", plan: "pro", windows: [] },
+      others: [generic("a@x"), generic("b@x")] } as unknown as FullReport;
+    const kept = reportedCharts([
+      chart("cursor", "a@x"), chart("cursor", "b@x"), chart("cursor", "old@x"),
+      chart("claude", "me@x"), chart("claude", "old@x"), chart("codex", "any@x"), chart("grok"),
+    ], report);
+    expect(kept.map((c) => [c.provider, c.account])).toEqual([
+      ["cursor", accountId("a@x")], ["cursor", accountId("b@x")], ["claude", accountId("me@x")],
+      ["codex", accountId("any@x")], ["grok", undefined],
+    ]);
   });
 });

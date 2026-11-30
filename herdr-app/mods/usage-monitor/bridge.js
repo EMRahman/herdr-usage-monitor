@@ -3739,6 +3739,24 @@ function labelAccounts(charts, names) {
     return { ...b, accountLabel: b.account && names.get(b.account) || "Another account" };
   });
 }
+function reportedCharts(charts, report) {
+  const active = new Map;
+  const providers = [
+    ["claude", report?.claude?.account],
+    ["codex", report?.codex?.account],
+    ["antigravity", report?.antigravity?.account],
+    ...(report?.others ?? []).map((p) => [p.id, p.account])
+  ];
+  for (const [provider, account] of providers) {
+    const id = accountId(account);
+    if (!id)
+      continue;
+    if (!active.has(provider))
+      active.set(provider, new Set);
+    active.get(provider).add(id);
+  }
+  return charts.filter((chart) => !chart.account || !active.has(chart.provider) || active.get(chart.provider).has(chart.account));
+}
 function samplesFrom(report) {
   const samples = [];
   const add = (p, account, sample) => {
@@ -4172,12 +4190,19 @@ function statusLines(report, now, width) {
   const contract = windowsContract(report, now);
   const lines = [];
   const seenResets = new Set;
+  const accounts = new Map;
+  for (const pool of contract.pools) {
+    if (!accounts.has(pool.provider))
+      accounts.set(pool.provider, new Set);
+    accounts.get(pool.provider).add(pool.account);
+  }
   for (const pool of contract.pools) {
     const base = pool.provider;
     const own = forAccount(report, base, pool.account);
-    const title = pool.name ? `${providerName(base)} \xB7 ${pool.name}` : providerName(base);
+    const account = accounts.get(base).size > 1 ? pool.account || "Another account" : null;
+    const title = [providerName(base), pool.name, account].filter(Boolean).join(" \xB7 ");
     const plan = pool.plan ? ` (${pool.plan})` : "";
-    lines.push("", `${title}${plan}`);
+    lines.push("", ...wrap(`${title}${plan}`, width, "  "));
     if (!pool.windows.length) {
       const problem = (own.others ?? []).find((p) => p.id === base)?.problem;
       lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
@@ -4209,7 +4234,7 @@ function graphLines(chart, width, now) {
   const span = chart.end - chart.start;
   const lightInfo = light({ remaining: chart.left, resetsAt: chart.reset, length: chart.length, now });
   const lightWord = LIGHT_LABEL[lightInfo.level]?.toLowerCase();
-  const name = [providerName(chart.provider), chart.group, shortLabel(chart.label)].filter(Boolean).join(" \xB7 ");
+  const name = [providerName(chart.provider), chart.group, chart.accountLabel, shortLabel(chart.label)].filter(Boolean).join(" \xB7 ");
   const head = `${name}: ${Math.round(chart.left)}% left${lightWord ? ` \xB7 ${lightWord}` : ""}`;
   const lines = wrap(head, width, "  ");
   const values = [];
@@ -4374,13 +4399,7 @@ if (text2) {
   const now = Date.now();
   let charts = [];
   try {
-    const active = new Map([
-      ["claude", accountId(report?.claude?.account)],
-      ["codex", accountId(report?.codex?.account)],
-      ["antigravity", accountId(report?.antigravity?.account)],
-      ...(report?.others ?? []).map((provider) => [provider.id, accountId(provider.account)])
-    ]);
-    charts = readBurndowns(undefined, now).filter((chart) => !chart.account || !active.get(chart.provider) || chart.account === active.get(chart.provider));
+    charts = labelAccounts(reportedCharts(readBurndowns(undefined, now), report), accountNames(report));
   } catch (error) {
     console.warn("Couldn't read allowance history:", error instanceof Error ? error.message : error);
   }
