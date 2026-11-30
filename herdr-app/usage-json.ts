@@ -1,13 +1,17 @@
 // JSON bridge for the desktop mod.
 import { fetchDetailedReport, getCachedReport, getRateLimitsAsync } from "../src/fetcher.ts";
 import { readHistorical, type Horizon } from "../src/history/historical.ts";
-import { accountId, accountNames, labelAccounts, readBurndowns, recordReport } from "../src/history/burndown.ts";
+import { accountId, accountNames, labelAccounts, readBurndowns, recordReport, reportedCharts } from "../src/history/burndown.ts";
 import { latestModelActivity, readPrompts, readModelUsage, syncModelUsage } from "../src/history/model-usage.ts";
 import { planProviderRefreshes } from "../src/refresh-policy.ts";
 import { formatSummary, summaryParts } from "../src/usage-summary.ts";
+import { textReport } from "./mods/usage-monitor/text-report.js";
 
 const DAY_MS = 24 * 60 * 60_000;
-const mode = process.argv[2];
+// --text: the report as plain text for agents (the /um skill), refreshing stale providers like
+// the default mode. With --refresh too, every provider is asked now.
+const text = process.argv.includes("--text");
+const mode = text ? (process.argv.includes("--refresh") ? "--refresh" : undefined) : process.argv[2];
 
 function flagValue(name: string): string | undefined {
   const prefix = `--${name}=`;
@@ -107,6 +111,24 @@ try {
 } catch (error) {
   console.warn("Couldn't record allowance history:", error instanceof Error ? error.message : error);
 }
+
+if (text) {
+  const now = Date.now();
+  let charts: ReturnType<typeof readBurndowns> = [];
+  try {
+    charts = labelAccounts(reportedCharts(readBurndowns(undefined, now), report), accountNames(report));
+  } catch (error) {
+    console.warn("Couldn't read allowance history:", error instanceof Error ? error.message : error);
+  }
+  console.log(textReport({
+    report, burndowns: charts, now,
+    width: Number(flagValue("width") ?? NaN),
+    graph: !process.argv.includes("--no-graph"),
+    provider: flagValue("provider"),
+  }));
+  process.exit(0);
+}
+
 const parts = report ? summaryParts(report) : [];
 
 console.log(JSON.stringify({
