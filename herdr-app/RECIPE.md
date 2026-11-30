@@ -43,7 +43,7 @@ history across models.
   and credits. The panel shares Herdr's panel area with Files and Changes.
 - **The breakdown** is a dialog covering 90% of the window, `popover`
   background, 12px text:
-  - A header with "Usage Monitor" (16px semibold), the `Allowances A | Burndown B | History H` view switcher, and Refresh, Show/Hide readout, and Close buttons (28px high, `raised`).
+  - A header with the `Allowances A | Burndown B | History H` view switcher on the left, then Refresh, Show/Hide readout, and Close buttons (28px high, `raised`) followed by the title "Usage Monitor" (16px semibold) on the right.
     The header shows the age of the allowance samples. When ages differ, it
     shows the oldest. Hover for individual sample times. A sample at least five
     minutes old is shown in yellow. During a refresh the button shows a
