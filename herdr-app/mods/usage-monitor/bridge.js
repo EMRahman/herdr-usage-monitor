@@ -3277,12 +3277,87 @@ import { existsSync as existsSync5 } from "fs";
 import { createHash as createHash3 } from "crypto";
 
 // herdr-app/mods/usage-monitor/time.js
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function allowanceSamples(report) {
+  const ids = ["claude", "codex", "antigravity"].filter((id) => report?.[id]);
+  for (const provider of report?.others ?? []) {
+    if (!provider.problem)
+      ids.push(provider.id);
+  }
+  return ids.map((id) => {
+    const time = report.read_at?.[id];
+    return { id, at: Number.isFinite(time) && time > 0 ? time : 0 };
+  });
+}
+function sampleAge(at, now) {
+  const minutes = Math.max(0, Math.floor((now - at) / 60000));
+  if (!minutes)
+    return "just now";
+  if (minutes < 60)
+    return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours >= 24)
+    return `${Math.floor(hours / 24)}d${hours % 24 ? ` ${hours % 24}h` : ""} ago`;
+  return `${hours}h${minutes % 60 ? ` ${minutes % 60}m` : ""} ago`;
+}
+var SAMPLE_NAMES = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  cursor: "Cursor",
+  copilot: "GitHub Copilot",
+  grok: "Grok",
+  opencode: "OpenCode"
+};
 var STALE_MS = 5 * 60000;
 var STALE_GRACE_MS = 2 * 60000;
+function staleThreshold(report, id) {
+  const ttl = report?.ttl?.[id];
+  return Number.isFinite(ttl) && ttl > 0 ? Math.max(STALE_MS, ttl + STALE_GRACE_MS) : STALE_MS;
+}
+function sampleStatus(report, now = Date.now()) {
+  const samples = allowanceSamples(report);
+  if (!samples.length)
+    return { label: "No samples yet" };
+  if (!report.read_at && Number.isFinite(report.timestamp) && report.timestamp > 0) {
+    return {
+      label: `Cached report ${sampleAge(report.timestamp, now)}`,
+      detail: `Report saved ${localTime(report.timestamp, true)}. Individual sample times are unknown.`,
+      stale: now - report.timestamp >= STALE_MS
+    };
+  }
+  const times = samples.map((s) => s.at).filter(Boolean);
+  const detail = samples.map(({ id, at }) => `${SAMPLE_NAMES[id] ?? id} \xB7 ${at ? `${sampleAge(at, now)} (${localTime(at, true)})` : "sample age unknown"}`).join(`
+`);
+  if (!times.length)
+    return { label: "Sample age unknown", detail };
+  const oldest = Math.min(...times);
+  const age = sampleAge(oldest, now);
+  const label = times.length < samples.length ? "Oldest known sample" : age !== sampleAge(Math.max(...times), now) ? "Oldest sample" : "Sampled";
+  const stale = samples.some(({ id, at }) => at > 0 && now - at >= staleThreshold(report, id));
+  return { label: `${label} ${age}`, detail, stale };
+}
+function localTime(value, seconds = false, now = new Date) {
+  const date = new Date(value);
+  const hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const secondPart = seconds ? `:${String(date.getSeconds()).padStart(2, "0")}` : "";
+  const clock = `${hours % 12 || 12}:${minutes}${secondPart} ${hours < 12 ? "AM" : "PM"}`;
+  if (date.toDateString() === now.toDateString())
+    return clock;
+  const year = date.getFullYear() === now.getFullYear() ? "" : `, ${date.getFullYear()}`;
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}${year}, ${clock}`;
+}
+function duration(ms) {
+  const minutes = Math.ceil(ms / 60000);
+  const hours = Math.floor(minutes / 60);
+  return hours >= 48 ? `${Math.floor(hours / 24)}d ${hours % 24}h` : hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}
 
 // herdr-app/mods/usage-monitor/pace.js
 var HOUR = 3600000;
 var DAY = 24 * HOUR;
+var MARGIN = 20;
 var WAIT_SOON = 2 * DAY;
 var CREDIT_SOON = 3 * DAY;
 function windowLength(text) {
@@ -3297,7 +3372,339 @@ function windowLength(text) {
     return 30 * DAY;
   return null;
 }
+function light({ remaining, resetsAt, length, now = Date.now() }) {
+  if (!Number.isFinite(remaining))
+    return { level: null };
+  const reset = Date.parse(resetsAt ?? "");
+  const msLeft = Number.isFinite(reset) ? reset - now : null;
+  if (remaining <= 10)
+    return { level: "tight", msLeft };
+  if (msLeft === null || msLeft <= 0 || !length) {
+    return { level: remaining >= 70 ? "untapped" : remaining <= 25 ? "tight" : "pace", msLeft };
+  }
+  const timeLeft = Math.min(100, msLeft / length * 100);
+  const spare = remaining - timeLeft;
+  const level = spare >= MARGIN ? "untapped" : spare <= -MARGIN ? "tight" : "pace";
+  return { level, msLeft, timeLeft, spare };
+}
+var LIGHT_LABEL = { untapped: "Untapped", pace: "On pace", tight: "Tight" };
+var WINDOW_NAMES = { session: "Session", day: "Daily", week: "Weekly", month: "Monthly" };
 var WEEK = 7 * DAY;
+function heldResets(report, now = Date.now()) {
+  const held = [];
+  const claude = report?.claude;
+  if (claude) {
+    held.push(...pressing("claude", claude.windows, (claude.limit_resets ?? []).map((reset) => ({
+      label: reset.label,
+      count: reset.left ?? 1,
+      total: reset.total ?? reset.left ?? 1,
+      expiresAt: reset.expires_at,
+      usable: !reset.paused && reset.usable_now !== false,
+      paused: Boolean(reset.paused),
+      status: reset.paused ? "Paused" : reset.usable_now === false ? "Can't be used right now" : null,
+      needsLimit: Boolean(reset.needs_limit),
+      command: "/limit-reset"
+    })), now));
+  }
+  const codex = report?.codex;
+  if (codex?.resets) {
+    const items = codex.resets.items ?? [];
+    const entries = items.map((item) => ({ label: item.title || "Reset credit", count: 1, expiresAt: item.expires_at }));
+    const undetailed = (codex.resets.available ?? 0) - items.length;
+    if (undetailed > 0)
+      entries.push({ label: "Reset credit", count: undetailed, expiresAt: null });
+    held.push(...pressing("codex", codex.windows, entries, now));
+  }
+  for (const provider of report?.others ?? []) {
+    if (!(provider.resets?.available > 0))
+      continue;
+    const windows = (provider.windows ?? []).map((entry) => ({
+      ...entry,
+      label: [WINDOW_NAMES[entry.kind] ?? entry.kind, entry.scope].filter(Boolean).join(" \xB7 "),
+      length: windowLength(entry.kind)
+    }));
+    held.push(...pressing(provider.id, windows, [{
+      label: "Reset credits",
+      count: provider.resets.available,
+      expiresAt: provider.resets.expires_at
+    }], now));
+  }
+  const expiry = (entry) => entry.msLeft ?? Infinity;
+  return held.sort((a, b) => Number(Boolean(b.urgent)) - Number(Boolean(a.urgent)) || expiry(a) - expiry(b));
+}
+function isWeeklyLow(weekly) {
+  if (!weekly || !Number.isFinite(weekly.msLeft) || weekly.msLeft <= 0)
+    return false;
+  return weekly.level === "tight" || weekly.remaining <= (weekly.msLeft < CREDIT_SOON ? 25 : 30);
+}
+function pickBindingWeekly(list) {
+  if (!list.length)
+    return null;
+  return [...list].sort((a, b) => a.remaining - b.remaining || (a.spare ?? 0) - (b.spare ?? 0))[0];
+}
+function pressing(provider, windows, entries, now) {
+  const limits = (windows ?? []).map((entry) => {
+    const length = entry.length ?? windowLength(entry.label);
+    return {
+      label: entry.label,
+      resetsAt: entry.resets_at,
+      length,
+      remaining: 100 - Math.round(entry.used_percent),
+      ...light({ remaining: 100 - Math.round(entry.used_percent), resetsAt: entry.resets_at, length, now })
+    };
+  });
+  const activeWeeks = limits.filter((limit) => limit.length === WEEK && Date.parse(limit.resetsAt ?? "") > now);
+  const weekly = pickBindingWeekly(activeWeeks);
+  const weekEnds = weekly ? Date.parse(weekly.resetsAt) : null;
+  const saveForSoonWeekly = weekly && isWeeklyLow(weekly) && weekly.msLeft < WAIT_SOON;
+  const lowWeekly = weekly && isWeeklyLow(weekly) && weekly.msLeft >= CREDIT_SOON;
+  return entries.map((entry) => {
+    const expiry = Date.parse(entry.expiresAt ?? "");
+    const msLeft = Number.isFinite(expiry) ? expiry - now : null;
+    const usable = entry.usable ?? true;
+    const expiresBeforeWeekly = msLeft !== null && weekEnds !== null && expiry <= weekEnds;
+    const lastChanceGated = Boolean(entry.needsLimit) && usable && msLeft !== null && weekEnds !== null && expiry > weekEnds && expiry - weekEnds < WAIT_SOON;
+    const tight = limits.find((limit) => limit.level === "tight" && !(!expiresBeforeWeekly && !lastChanceGated && saveForSoonWeekly && limit.length === WEEK));
+    const urgent = !usable ? null : tight ? "tight" : lowWeekly ? "lowWeekly" : msLeft !== null && msLeft <= CREDIT_SOON ? "expiring" : expiresBeforeWeekly ? "lastWeek" : null;
+    return {
+      provider,
+      total: entry.count,
+      status: null,
+      paused: false,
+      needsLimit: false,
+      command: null,
+      ...entry,
+      usable,
+      msLeft,
+      urgent,
+      tightLimit: urgent === "tight" ? tight.label : null
+    };
+  }).filter((entry) => entry.msLeft === null || entry.msLeft > 0);
+}
+function windowOfLength(report, provider, group, targetLength, now) {
+  const fromWindows = (entries) => {
+    const matches = [];
+    for (const entry of entries ?? []) {
+      const label = entry.label ?? entry.kind;
+      const length = windowLength(label);
+      if (length !== targetLength)
+        continue;
+      const remaining = Number.isFinite(entry.remaining_percent) ? entry.remaining_percent : 100 - Math.round(entry.used_percent);
+      matches.push({ label, remaining, ...light({ remaining, resetsAt: entry.resets_at, length, now }) });
+    }
+    const active = matches.filter((w) => Number.isFinite(w.msLeft) && w.msLeft > 0);
+    return pickBindingWeekly(active) ?? matches[0] ?? null;
+  };
+  if (provider === "Claude" || provider === "claude")
+    return fromWindows(report?.claude?.windows);
+  if (provider === "Codex" || provider === "codex")
+    return fromWindows(report?.codex?.windows);
+  if (provider === "Antigravity" || provider === "antigravity") {
+    const groups = report?.antigravity?.groups ?? [];
+    if (group) {
+      const match = groups.find((entry) => entry.name === group);
+      return fromWindows(match?.buckets);
+    }
+    for (const entry of groups) {
+      const found = fromWindows(entry?.buckets);
+      if (found && Number.isFinite(found.msLeft) && found.msLeft > 0)
+        return found;
+    }
+    return fromWindows(groups[0]?.buckets);
+  }
+  const other = (report?.others ?? []).find((entry) => entry.id === provider || entry.name === provider);
+  return fromWindows(other?.windows);
+}
+function weeklyFor(report, provider, group, now) {
+  return windowOfLength(report, provider, group, WEEK, now);
+}
+function sessionFor(report, provider, group, now) {
+  return windowOfLength(report, provider, group, 5 * HOUR, now);
+}
+function providerKey(provider) {
+  const s = String(provider ?? "").toLowerCase();
+  if (s === "claude")
+    return "claude";
+  if (s === "codex")
+    return "codex";
+  if (s === "antigravity")
+    return "antigravity";
+  return s;
+}
+function planResetsFor(report, provider, now = Date.now()) {
+  const id = providerKey(provider);
+  const expiry = (entry) => entry.msLeft ?? Infinity;
+  return heldResets(report, now).filter((entry) => entry.provider === id && !entry.paused && (entry.usable || entry.needsLimit)).sort((a, b) => expiry(a) - expiry(b));
+}
+function surplusExpiring(planResets, weekly) {
+  if (!weekly || !Number.isFinite(weekly.msLeft) || weekly.msLeft <= 0)
+    return null;
+  const total = planResets.reduce((sum, entry) => sum + entry.count, 0);
+  if (total <= 1)
+    return null;
+  let cumulative = 0;
+  for (const entry of planResets) {
+    if (entry.msLeft === null)
+      continue;
+    cumulative += entry.count;
+    const refreshes = entry.msLeft < weekly.msLeft ? 0 : 1 + Math.floor((entry.msLeft - weekly.msLeft) / WEEK);
+    if (cumulative > 1 && cumulative > refreshes) {
+      return planResets.find((r) => r.msLeft !== null) ?? entry;
+    }
+  }
+  return null;
+}
+function weeklyScopeLabel(weekly) {
+  const label = String(weekly?.label ?? "").trim();
+  if (!label || /^(7\s*d\s+)?weekly(\s+limit(\s+remaining)?)?$/i.test(label))
+    return "weekly";
+  return label;
+}
+function suggestionForSessionLock(session, planResets, weekly = null) {
+  const resets = planResets.reduce((sum, entry) => sum + entry.count, 0);
+  const expiring = planResets.find((entry) => entry.msLeft !== null && entry.msLeft <= session.msLeft) ?? surplusExpiring(planResets, weekly);
+  if (expiring) {
+    return {
+      kind: "reset",
+      level: "reset",
+      text: session.remaining > 0 ? `Use up remaining 5h session (${Math.round(session.remaining)}% left), then use a reset (expires in ${duration(expiring.msLeft)})` : `Use a reset before it expires in ${duration(expiring.msLeft)}`
+    };
+  }
+  if (session.msLeft < HOUR || resets <= 1) {
+    return {
+      kind: "wait",
+      level: "pace",
+      text: resets > 0 ? `Save the reset: Wait for 5h refresh in ${duration(session.msLeft)}` : `Wait for 5h refresh in ${duration(session.msLeft)}`
+    };
+  }
+  return {
+    kind: "wait",
+    level: "pace",
+    text: `Wait for 5h refresh in ${duration(session.msLeft)} (or redeem 1 reset if urgent)`
+  };
+}
+function suggestionForWeekly(weekly, session, planResets, resetNoun) {
+  const resets = planResets.reduce((sum, entry) => sum + entry.count, 0);
+  const scope = weeklyScopeLabel(weekly);
+  const directExpiring = planResets.find((entry) => entry.msLeft !== null && entry.msLeft <= weekly.msLeft);
+  const expiring = directExpiring ?? surplusExpiring(planResets, weekly);
+  const lastChance = planResets.find((entry) => entry.needsLimit && entry.usable && entry.msLeft !== null && entry.msLeft > weekly.msLeft && entry.msLeft - weekly.msLeft < WAIT_SOON);
+  if (isWeeklyLow(weekly)) {
+    if (resets > 0) {
+      if (expiring) {
+        return {
+          kind: "reset",
+          level: "reset",
+          text: weekly.remaining > 0 ? `Use up remaining ${scope} (${Math.round(weekly.remaining)}% left), then use a reset (expires in ${duration(expiring.msLeft)})` : `Use a reset before it expires in ${duration(expiring.msLeft)}`
+        };
+      }
+      if (lastChance) {
+        return {
+          kind: "reset",
+          level: "reset",
+          text: `Last chance: use a reset before ${scope} refreshes (expires in ${duration(lastChance.msLeft)})`
+        };
+      }
+      if (weekly.msLeft < WAIT_SOON || weekly.msLeft < CREDIT_SOON && resets === 1) {
+        return {
+          kind: "wait",
+          level: "pace",
+          text: `Save the reset: Wait for ${scope} reset in ${duration(weekly.msLeft)}`
+        };
+      }
+      return {
+        kind: "reset",
+        level: "reset",
+        text: weekly.remaining > 0 ? `Use up remaining ${scope} (${Math.round(weekly.remaining)}% left), then use a reset` : "Use a reset"
+      };
+    }
+    return {
+      kind: "pace",
+      level: "tight",
+      text: weekly.remaining > 0 ? `Stay steady on ${scope} (${Math.round(weekly.remaining)}% left \xB7 resets in ${duration(weekly.msLeft)})` : `Wait for ${scope} reset in ${duration(weekly.msLeft)}`
+    };
+  }
+  if (session && Number.isFinite(session.msLeft) && session.msLeft > 0 && session.remaining <= 10) {
+    return suggestionForSessionLock(session, planResets, weekly);
+  }
+  if (resets > 0) {
+    if (directExpiring) {
+      return {
+        kind: "reset",
+        level: "reset",
+        text: `Use up remaining ${scope} (${Math.round(weekly.remaining)}% left), then use a reset (expires in ${duration(directExpiring.msLeft)})`
+      };
+    }
+    return {
+      kind: "reset",
+      level: "untapped",
+      text: weekly.level === "pace" ? `Aggressively use; you are on pace ${scope === "weekly" ? "weekly" : `on ${scope}`} but you have ${resetNoun} available` : `Aggressively use; ${scope} is untapped and you have ${resetNoun} available`
+    };
+  }
+  if (weekly.level === "untapped") {
+    return { kind: "use", level: "untapped", text: `Untapped: use remaining ${scope} allowance` };
+  }
+  return { kind: "pace", level: "pace", text: "On pace" };
+}
+function suggestionForWindows(rawWindows, planResets, resetNoun, now) {
+  const resets = planResets.reduce((sum, entry) => sum + entry.count, 0);
+  if (rawWindows.length === 0 && resets === 0)
+    return null;
+  const lit = rawWindows.map((w) => ({ ...w, ...light({ ...w, now }) }));
+  const lockedSession = lit.find((w) => w.length === 5 * HOUR && Number.isFinite(w.msLeft) && w.msLeft > 0 && w.remaining <= 10);
+  if (lockedSession) {
+    return suggestionForSessionLock(lockedSession, planResets);
+  }
+  if (resets > 0) {
+    return { kind: "reset", level: "untapped", text: `Aggressively use; you have ${resetNoun} available` };
+  }
+  if (lit.some((w) => w.level === "tight")) {
+    return { kind: "pace", level: "tight", text: "Stay steady on allowance" };
+  }
+  if (lit.some((w) => w.level === "untapped" && Number.isFinite(w.msLeft) && w.msLeft > 0)) {
+    return { kind: "use", level: "untapped", text: "Untapped: use remaining allowance" };
+  }
+  return { kind: "pace", level: "pace", text: "On pace" };
+}
+function providerSuggestion(report, id, now = Date.now()) {
+  const planResets = planResetsFor(report, id, now);
+  const resets = planResets.reduce((sum, entry) => sum + entry.count, 0);
+  const resetNoun = `${resets} reset${resets === 1 ? "" : "s"}`;
+  if (id === "antigravity" || id === "Antigravity") {
+    const groups = report?.antigravity?.groups ?? [];
+    const results = groups.map((group) => {
+      const weekly = weeklyFor(report, "antigravity", group.name, now);
+      const session = sessionFor(report, "antigravity", group.name, now);
+      const base = weekly && Number.isFinite(weekly.msLeft) && weekly.msLeft > 0 ? suggestionForWeekly(weekly, session, [], resetNoun) : suggestionForWindows((group.buckets ?? []).map((b) => ({
+        remaining: b.remaining_percent,
+        resetsAt: b.resets_at,
+        length: windowLength(b.label)
+      })), [], resetNoun, now);
+      return base ? { group: group.name, ...base } : null;
+    }).filter(Boolean);
+    return results.length ? results : null;
+  }
+  const weekly = weeklyFor(report, id, null, now);
+  const session = sessionFor(report, id, null, now);
+  if (weekly && Number.isFinite(weekly.msLeft) && weekly.msLeft > 0) {
+    return suggestionForWeekly(weekly, session, planResets, resetNoun);
+  }
+  const rawWindows = id === "claude" || id === "codex" ? (report?.[id]?.windows ?? []).map((w) => ({
+    remaining: 100 - Math.round(w.used_percent),
+    resetsAt: w.resets_at,
+    length: windowLength(w.label)
+  })) : ((report?.others ?? []).find((p) => p.id === id)?.windows ?? []).map((w) => ({
+    remaining: 100 - Math.round(w.used_percent),
+    resetsAt: w.resets_at,
+    length: windowLength(w.kind)
+  }));
+  return suggestionForWindows(rawWindows, planResets, resetNoun, now);
+}
+function resetNote(entry) {
+  const why = entry.status ?? (entry.urgent === "tight" ? `${entry.tightLimit} is tight` : entry.urgent === "lowWeekly" ? "Weekly is low \xB7 consider using a reset" : entry.urgent === "expiring" ? "Use it or lose it" : entry.urgent === "lastWeek" ? "Last week to use it" : entry.needsLimit ? "Use it at a limit" : "");
+  const expires = Number.isFinite(entry.msLeft) ? `expires in ${duration(entry.msLeft)}` : "";
+  return [why, expires].filter(Boolean).join(" \xB7 ");
+}
 
 // src/history/burndown.ts
 var MINUTE = 60000;
@@ -3567,9 +3974,299 @@ function formatSummary(parts) {
   return parts.map((part) => part.note ? `${part.name}: ${part.note}` : `${part.name} ${part.remaining}%`).join(" \xB7 ");
 }
 
+// herdr-app/mods/usage-monitor/contract.js
+var CONTRACT_VERSION = 1;
+var CONSUMER_TTL_MS = 3 * 60000;
+var LIGHTS = { untapped: "untapped", pace: "on-pace", tight: "tight" };
+function windowKind(text) {
+  const s = String(text ?? "").toLowerCase();
+  if (/\b5\s*h\b|five[\s-]hour/.test(s))
+    return "5h";
+  if (/\b7\s*d\b|week/.test(s))
+    return "weekly";
+  if (/\b24\s*h\b|\bday\b|daily/.test(s))
+    return "daily";
+  if (/month/.test(s))
+    return "monthly";
+  return "other";
+}
+var finite = (value) => Number.isFinite(value) ? value : null;
+var isPct = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+var slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+function contractWindow(label, leftPct, resetsAt, kindText, now) {
+  const left = Math.max(0, Math.min(100, Number(leftPct)));
+  const reset = Date.parse(resetsAt ?? "");
+  const lengthMs = windowLength(kindText);
+  return {
+    kind: windowKind(kindText),
+    label: String(label || kindText || "Limit"),
+    leftPct: left,
+    resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
+    lengthMs,
+    light: LIGHTS[light({ remaining: left, resetsAt, length: lengthMs, now }).level] ?? null
+  };
+}
+var usedWindows = (list, now) => (list ?? []).filter((w) => isPct(w?.used_percent)).map((w) => contractWindow(w.label, 100 - Number(w.used_percent), w.resets_at, w.label, now));
+function claudeResets(claude) {
+  return (claude.limit_resets ?? []).map((reset, i) => ({
+    id: String(reset.id ?? `reset-${i + 1}`),
+    label: String(reset.label ?? "Limit reset"),
+    count: reset.left ?? 1,
+    expiresAt: reset.expires_at ?? null,
+    usableNow: !reset.paused && reset.usable_now !== false
+  }));
+}
+function codexResets(codex) {
+  const items = codex.resets?.items ?? [];
+  const held = items.map((item, i) => ({
+    id: String(item.id ?? `credit-${i + 1}`),
+    label: String(item.title || "Reset credit"),
+    count: 1,
+    expiresAt: item.expires_at ?? null,
+    usableNow: true
+  }));
+  const undetailed = (codex.resets?.available ?? 0) - items.length;
+  if (undetailed > 0)
+    held.push({ id: "credits", label: "Reset credit", count: undetailed, expiresAt: null, usableNow: true });
+  return held;
+}
+function windowsContract(report, now = Date.now(), checkedAt = now) {
+  const pools = [];
+  if (report && typeof report === "object") {
+    const readAt = (key) => report.read_at ? finite(report.read_at[key]) : finite(report.timestamp);
+    const ttlMs = (key) => finite(report.ttl?.[key]) ?? finite(report.ttl?.others);
+    const common = (key, p) => ({
+      provider: key,
+      account: p.account || null,
+      plan: p.plan || null,
+      readAt: readAt(key),
+      ttlMs: ttlMs(key)
+    });
+    if (report.claude?.windows) {
+      pools.push({
+        id: "claude",
+        ...common("claude", report.claude),
+        windows: usedWindows(report.claude.windows, now),
+        heldResets: claudeResets(report.claude)
+      });
+    }
+    if (report.codex?.windows) {
+      pools.push({
+        id: "codex",
+        ...common("codex", report.codex),
+        windows: usedWindows(report.codex.windows, now),
+        heldResets: codexResets(report.codex)
+      });
+    }
+    const agy = report.antigravity;
+    for (const group of agy?.groups ?? []) {
+      pools.push({
+        id: `antigravity/${slug(group.name)}`,
+        ...common("antigravity", { account: agy.account, plan: agy.tier }),
+        name: group.name,
+        models: String(group.models ?? "").split(",").map((m) => m.trim()).filter(Boolean),
+        windows: (group.buckets ?? []).filter((b) => isPct(b?.remaining_percent)).map((b) => contractWindow(b.label, Number(b.remaining_percent), b.resets_at, b.label, now))
+      });
+    }
+    for (const p of report.others ?? []) {
+      if (!p?.id || !Array.isArray(p.windows))
+        continue;
+      pools.push({
+        id: p.id,
+        ...common(p.id, p),
+        windows: p.windows.filter((w) => isPct(w?.used_percent)).map((w) => contractWindow([w.kind, w.scope].filter(Boolean).join(" \xB7 "), 100 - Number(w.used_percent), w.resets_at, w.kind, now)),
+        heldResets: p.resets?.available > 0 ? [{ id: "credits", label: "Reset credits", count: p.resets.available, expiresAt: p.resets.expires_at ?? null, usableNow: true }] : []
+      });
+    }
+  }
+  const times = pools.map((p) => p.readAt).filter((t) => t !== null);
+  return {
+    version: CONTRACT_VERSION,
+    readAt: times.length ? Math.max(...times) : finite(report?.timestamp) ?? 0,
+    checkedAt,
+    pools
+  };
+}
+
+// herdr-app/mods/usage-monitor/text-report.js
+var DEFAULT_WIDTH = 40;
+var MIN_WIDTH = 28;
+var MAX_WIDTH = 120;
+var GRAPH_ROWS = 5;
+var GUTTER = 4;
+var NAMES = {
+  claude: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  cursor: "Cursor",
+  copilot: "GitHub Copilot",
+  grok: "Grok",
+  opencode: "OpenCode"
+};
+var LIGHT_WORD = { untapped: "untapped", "on-pace": "on pace", tight: "tight" };
+var ORDER = ["claude", "codex", "antigravity"];
+var shortLabel = (label) => String(label).replace(/\s+limit remaining$/i, "");
+var providerName = (id) => NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+function bar(pct, cells) {
+  const filled = Math.max(0, Math.min(cells, Math.round(pct / 100 * cells)));
+  return `[${"#".repeat(filled)}${"-".repeat(cells - filled)}]`;
+}
+function clampWidth(width) {
+  const n = Math.round(Number(width));
+  return Number.isFinite(n) ? Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, n)) : DEFAULT_WIDTH;
+}
+function wrap(text, width, indent = "") {
+  const lines = [];
+  let line = "";
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    const prefix = lines.length ? indent : "";
+    if (line && prefix.length + line.length + 1 + word.length > width) {
+      lines.push(prefix + line);
+      line = word;
+    } else {
+      line = line ? `${line} ${word}` : word;
+    }
+  }
+  if (line)
+    lines.push((lines.length ? indent : "") + line);
+  return lines;
+}
+function resetText(resetsAt, now) {
+  const at = Date.parse(resetsAt ?? "");
+  if (!(at > 0))
+    return "";
+  const ms = at - now;
+  return ms > 0 ? `resets in ${duration(ms)} \xB7 ${localTime(at, false, new Date(now))}` : "reset due";
+}
+function windowLines(w, width, now) {
+  const lightWord = LIGHT_WORD[w.light];
+  const pct = `${Math.round(w.leftPct)}%`.padStart(4);
+  const lines = [`  ${shortLabel(w.label)}${lightWord ? ` \xB7 ${lightWord}` : ""}`];
+  lines.push(`  ${bar(w.leftPct, Math.max(6, width - 2 - 2 - 5))} ${pct}`);
+  const reset = resetText(w.resetsAt, now);
+  if (reset)
+    lines.push(...wrap(reset, width - 4, "    ").map((l, i) => i ? l : `    ${l}`));
+  return lines;
+}
+function suggestionLines(report, provider, group, width) {
+  const suggestion = providerSuggestion(report, provider);
+  const picked = Array.isArray(suggestion) ? suggestion.find((s) => s.group === group) ?? null : group ? null : suggestion;
+  if (!picked?.text)
+    return [];
+  return wrap(`> ${picked.text}`, width - 2, "    ").map((l, i) => i ? l : `  ${l}`);
+}
+function statusLines(report, now, width) {
+  const contract = windowsContract(report, now);
+  const lines = [];
+  const held = heldResets(report, now);
+  const seenResets = new Set;
+  for (const pool of contract.pools) {
+    const base = pool.provider;
+    const title = pool.name ? `${providerName(base)} \xB7 ${pool.name}` : providerName(base);
+    const plan = pool.plan ? ` (${pool.plan})` : "";
+    lines.push("", `${title}${plan}`);
+    if (!pool.windows.length) {
+      const problem = (report.others ?? []).find((p) => p.id === base)?.problem;
+      lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
+    }
+    for (const w of pool.windows)
+      lines.push(...windowLines(w, width, now));
+    if (!seenResets.has(base)) {
+      seenResets.add(base);
+      for (const entry of held.filter((e) => e.provider === base)) {
+        const label = entry.count > 1 ? `${entry.label} (${entry.count})` : entry.label;
+        const note = resetNote(entry);
+        lines.push(...wrap(`\u21BB ${label}${note ? ` \xB7 ${note}` : ""}`, width - 2, "    ").map((l, i) => i ? l : `  ${l}`));
+      }
+    }
+    lines.push(...suggestionLines(report, base, pool.name ?? null, width));
+  }
+  return lines;
+}
+function valueAt(runs, t) {
+  for (const [from, to, left] of runs) {
+    if (t >= from && t <= to)
+      return left;
+  }
+  return null;
+}
+function graphLines(chart, width, now) {
+  const cols = Math.max(10, width - GUTTER);
+  const span = chart.end - chart.start;
+  const lightInfo = light({ remaining: chart.left, resetsAt: chart.reset, length: chart.length, now });
+  const lightWord = LIGHT_LABEL[lightInfo.level]?.toLowerCase();
+  const name = [providerName(chart.provider), chart.group, shortLabel(chart.label)].filter(Boolean).join(" \xB7 ");
+  const head = `${name}: ${Math.round(chart.left)}% left${lightWord ? ` \xB7 ${lightWord}` : ""}`;
+  const lines = wrap(head, width, "  ");
+  const values = [];
+  const pace = [];
+  for (let c = 0;c < cols; c++) {
+    const t = chart.start + (c + 0.5) / cols * span;
+    values.push(t > now ? null : valueAt(chart.runs, t));
+    pace.push(100 * (1 - (t - chart.start) / span));
+  }
+  for (let r = 0;r < GRAPH_ROWS; r++) {
+    const level = 100 - r * 100 / (GRAPH_ROWS - 1);
+    const half = 50 / (GRAPH_ROWS - 1);
+    const label = r === 0 ? "100" : r === GRAPH_ROWS - 1 ? "0" : level === 50 ? "50" : "";
+    let row = "";
+    for (let c = 0;c < cols; c++) {
+      const v = values[c];
+      if (v !== null && v >= level - half && (r < GRAPH_ROWS - 1 || v > 0))
+        row += "#";
+      else if (Math.abs(pace[c] - level) < half)
+        row += ".";
+      else
+        row += " ";
+    }
+    lines.push(`${label.padStart(GUTTER - 1)}|${row.replace(/\s+$/, "")}`);
+  }
+  const nowCol = Math.round((now - chart.start) / span * cols);
+  const axis = Array.from({ length: cols }, (_, c) => c === nowCol ? "^" : "-").join("");
+  lines.push(`${" ".repeat(GUTTER - 1)}+${axis}`);
+  const from = localTime(chart.start, false, new Date(now));
+  const to = localTime(chart.end, false, new Date(now));
+  const gap = Math.max(1, cols + 1 - from.length - to.length);
+  lines.push(`${" ".repeat(GUTTER - 1)}${from}${" ".repeat(gap)}${to}`);
+  return lines;
+}
+var rank = (id) => ORDER.includes(id) ? ORDER.indexOf(id) : ORDER.length;
+function textReport({ report, burndowns = [], now = Date.now(), width = DEFAULT_WIDTH, graph = true, provider } = {}) {
+  const w = clampWidth(width);
+  if (!report)
+    return `Usage Monitor
+
+No allowance readings yet. Open Herdr with Usage Monitor installed, or sign in to a supported CLI, then try again.`;
+  const only = provider ? String(provider).toLowerCase() : null;
+  const filtered = only ? {
+    ...report,
+    claude: only === "claude" ? report.claude : null,
+    codex: only === "codex" ? report.codex : null,
+    antigravity: only === "antigravity" || only === "agy" ? report.antigravity : null,
+    others: (report.others ?? []).filter((p) => p.id === only)
+  } : report;
+  const status = sampleStatus(filtered, now);
+  const lines = ["Usage Monitor", `${status.label}${status.stale ? " (stale)" : ""}`];
+  const body = statusLines(filtered, now, w);
+  if (!body.length)
+    lines.push("", only ? `No readings for ${only}.` : "No providers signed in.");
+  lines.push(...body);
+  if (report.partial)
+    lines.push("", "Some providers couldn't be read this time.");
+  const charts = graph ? burndowns.filter((c) => !only || c.provider === only || only === "agy" && c.provider === "antigravity").sort((a, b) => rank(a.provider) - rank(b.provider) || a.provider.localeCompare(b.provider) || String(a.group ?? "").localeCompare(String(b.group ?? "")) || a.length - b.length) : [];
+  if (charts.length) {
+    lines.push("", "-".repeat(w), "Burndown  # left  . even pace  ^ now");
+    for (const chart of charts)
+      lines.push("", ...graphLines(chart, w, now));
+  }
+  return lines.join(`
+`);
+}
+
 // herdr-app/usage-json.ts
 var DAY_MS = 24 * 60 * 60000;
-var mode = process.argv[2];
+var text2 = process.argv.includes("--text");
+var mode = text2 ? process.argv.includes("--refresh") ? "--refresh" : undefined : process.argv[2];
 function flagValue(name) {
   const prefix = `--${name}=`;
   const found = process.argv.find((arg) => arg.startsWith(prefix));
@@ -3656,6 +4353,30 @@ try {
     recordReport(report);
 } catch (error) {
   console.warn("Couldn't record allowance history:", error instanceof Error ? error.message : error);
+}
+if (text2) {
+  const now = Date.now();
+  let charts = [];
+  try {
+    const active = new Map([
+      ["claude", accountId(report?.claude?.account)],
+      ["codex", accountId(report?.codex?.account)],
+      ["antigravity", accountId(report?.antigravity?.account)],
+      ...(report?.others ?? []).map((provider) => [provider.id, accountId(provider.account)])
+    ]);
+    charts = readBurndowns(undefined, now).filter((chart) => !chart.account || !active.get(chart.provider) || chart.account === active.get(chart.provider));
+  } catch (error) {
+    console.warn("Couldn't read allowance history:", error instanceof Error ? error.message : error);
+  }
+  console.log(textReport({
+    report,
+    burndowns: charts,
+    now,
+    width: Number(flagValue("width") ?? NaN),
+    graph: !process.argv.includes("--no-graph"),
+    provider: flagValue("provider")
+  }));
+  process.exit(0);
 }
 var parts = report ? summaryParts(report) : [];
 console.log(JSON.stringify({

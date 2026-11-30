@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BRIDGE, bundle } from "./build.ts";
 import {
   type LayoutNode, addAboveSidebarFooter, addBesideTabs, findNode, foreignTo, reinsert, removeBesideTabs, removeNode,
   shipped, strip,
 } from "./layout.ts";
+import { type Agent, skillFiles } from "./skills/build.ts";
 
 const MOD = "usage-monitor";
 const PANEL = `${MOD}-panel`;
@@ -36,6 +37,10 @@ const bindKey = process.argv.includes("--bind-key");
 // layout on screen, else this installer's own. --layout herdr-with-usage goes back to ours.
 const layoutFlag = process.argv.indexOf("--layout");
 const layoutArg = layoutFlag === -1 ? undefined : process.argv[layoutFlag + 1];
+// The usage-monitor skill and its /um alias, for agents to print the allowances as text (on a
+// phone, say). --no-skill leaves them out.
+const SKILL = join(import.meta.dir, "skills", MOD, "SKILL.md");
+const installSkill = !process.argv.includes("--no-skill");
 
 // 28px row plus 4px above and below, like the footer's rows.
 const BLOCK: LayoutNode = { id: MOD, type: "block", size: { px: 36 }, content: { mod: MOD } };
@@ -44,7 +49,8 @@ const BLOCK: LayoutNode = { id: MOD, type: "block", size: { px: 36 }, content: {
 // only: elsewhere the window buttons end the tab bar, and the toggle stays in the sidebar.
 const TAB_BLOCK: LayoutNode = { id: TAB, type: "block", size: { px: 80 }, content: { mod: MOD, props: { mode: "tab-button" } } };
 
-// Everything the mod needs. bridge.js is the provider code, prebuilt by build.ts.
+// Everything the mod needs. bridge.js is the provider code, prebuilt by build.ts (text-report.js
+// is bundled into it, for the /um skill).
 const FILES = ["mod.json", "main.js", "breakdown.js", "burndown.js", "panel.js", "historical.js", "pace.js", "time.js", "prompt-providers.js", "contract.js", "gauge.svg", "refresh.svg", "refresh-spinner.svg", "reset.svg", "bridge.js"];
 
 // Optional: the mod also works without it, finding Bun on the PATH.
@@ -168,6 +174,37 @@ function hasSidebarFooter(name: string): boolean {
   return existsSync(path) && findNode(readJson<LayoutNode>(path), "sidebar-footer") !== null;
 }
 
+/** Where each coding agent looks for skills: Claude Code always; Codex and Antigravity when set up. */
+function skillRoots(): [Agent, string][] {
+  const claude = resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
+  const codex = resolve(process.env.CODEX_HOME || join(homedir(), ".codex"));
+  const gemini = resolve(process.env.GEMINI_HOME || join(homedir(), ".gemini"));
+  return [
+    ["claude", join(claude, "skills")],
+    ...(existsSync(codex) ? [["codex", join(codex, "skills")] as [Agent, string]] : []),
+    ...(existsSync(gemini) ? [["antigravity", join(gemini, "config", "skills")] as [Agent, string]] : []),
+  ];
+}
+
+const AGENT_NAME: Record<Agent, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+
+/** Writes the skill and its /um alias for each agent, with the command filled in: Bun and the
+ *  installed bridge.js, both absolute, so it works from any agent's shell whatever its PATH. */
+function installSkills(bun: string) {
+  const quote = (s: string) => (/^[\w./~-]+$/.test(s) ? s : `"${s}"`);
+  const cli = `${quote(bun)} ${quote(join(destination, "bridge.js"))}`;
+  const template = readFileSync(SKILL, "utf8");
+  for (const [agent, root] of skillRoots()) {
+    let wrote = false;
+    for (const [path, text] of Object.entries(skillFiles(template, cli, agent))) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      wrote = writeIfChanged(join(root, path), text) || wrote;
+    }
+    const call = agent === "codex" ? "$usage-monitor and $um" : "/usage-monitor and /um";
+    console.log(`${wrote ? "Installed" : "Already installed:"} ${call} for ${AGENT_NAME[agent]} in ${root}`);
+  }
+}
+
 async function install() {
   const mainLayout = join(home, "layouts", "main.json");
   if (!existsSync(mainLayout)) throw new Error("Open Herdr app once to initialize its configuration, then rerun this installer.");
@@ -257,6 +294,8 @@ async function install() {
       throw new Error(`herdr-app check failed:\n${check.stderr.toString() || check.stdout.toString()}`);
     }
   }
+
+  if (installSkill) installSkills(config.bun);
 
   for (const note of plan.notes) console.log(note);
   if (moved) console.log(`Took the readout out of ${moved}.`);

@@ -46,6 +46,23 @@ That's it. The readout appears at the bottom left of the sidebar, above Settings
 
 To update, `git pull` and run the installer again.
 
+### `/um` for agents (and Herdr on your phone)
+
+The installer also adds a `/usage-monitor` skill and its `/um` shortcut for Claude Code (and `$usage-monitor` / `$um` for Codex, and `/um` for Antigravity, when they're set up). Type `/um` in an agent and it prints every allowance as plain text, 40 columns wide, with a traffic light, reset time, held resets and suggestion per limit, then an ASCII burndown graph for each 5-hour and weekly limit. That's the readout and breakdown wherever an agent's output shows, such as a mobile Herdr session with no sidebar.
+
+```text
+Claude · 5h session: 52% left · on pace
+100|###.
+   |######.......
+ 50|##########    ........
+   |##########             ........
+  0|##########                      ....
+   +----------^-------------------------
+   8:20 AM                       1:20 PM
+```
+
+`/um codex` shows one provider, `/um brief` leaves out the graphs, `/um refresh` asks every provider now, and `/um wide` widens it to 80 columns. Agents can also run it on their own when you ask how much allowance is left. Pass `--no-skill` to the installer to leave the skills out.
+
 The terminal plugin has been retired. If you installed it, remove its status command and shortcut from your terminal Herdr config and stop any linked plugin or standalone poller.
 
 ## Spot unused allowance

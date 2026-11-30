@@ -5,9 +5,13 @@ import { accountId, accountNames, labelAccounts, readBurndowns, recordReport } f
 import { latestModelActivity, readPrompts, readModelUsage, syncModelUsage } from "../src/history/model-usage.ts";
 import { planProviderRefreshes } from "../src/refresh-policy.ts";
 import { formatSummary, summaryParts } from "../src/usage-summary.ts";
+import { textReport } from "./mods/usage-monitor/text-report.js";
 
 const DAY_MS = 24 * 60 * 60_000;
-const mode = process.argv[2];
+// --text: the report as plain text for agents (the /um skill), refreshing stale providers like
+// the default mode. With --refresh too, every provider is asked now.
+const text = process.argv.includes("--text");
+const mode = text ? (process.argv.includes("--refresh") ? "--refresh" : undefined) : process.argv[2];
 
 function flagValue(name: string): string | undefined {
   const prefix = `--${name}=`;
@@ -107,6 +111,31 @@ try {
 } catch (error) {
   console.warn("Couldn't record allowance history:", error instanceof Error ? error.message : error);
 }
+
+if (text) {
+  const now = Date.now();
+  let charts: ReturnType<typeof readBurndowns> = [];
+  try {
+    // Only the signed-in account's charts, when a provider's history holds more than one.
+    const active = new Map<string, string | undefined>([
+      ["claude", accountId(report?.claude?.account)], ["codex", accountId(report?.codex?.account)],
+      ["antigravity", accountId(report?.antigravity?.account)],
+      ...(report?.others ?? []).map((provider) => [provider.id, accountId(provider.account)] as [string, string | undefined]),
+    ]);
+    charts = readBurndowns(undefined, now).filter((chart) => !chart.account || !active.get(chart.provider)
+      || chart.account === active.get(chart.provider));
+  } catch (error) {
+    console.warn("Couldn't read allowance history:", error instanceof Error ? error.message : error);
+  }
+  console.log(textReport({
+    report, burndowns: charts, now,
+    width: Number(flagValue("width") ?? NaN),
+    graph: !process.argv.includes("--no-graph"),
+    provider: flagValue("provider"),
+  }));
+  process.exit(0);
+}
+
 const parts = report ? summaryParts(report) : [];
 
 console.log(JSON.stringify({
