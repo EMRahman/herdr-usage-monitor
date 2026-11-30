@@ -10,7 +10,7 @@ export type Agent = "claude" | "codex" | "antigravity";
 export const AGENTS: Agent[] = ["claude", "codex", "antigravity"];
 export const NAMES = ["usage-monitor", "um"] as const;
 
-const ARGUMENT_HINT = "[provider | brief | refresh | wide]";
+const ARGUMENT_HINT = "[provider | status | brief | refresh | wide]";
 const ALIAS_DESCRIPTION = "Short for usage-monitor: show what's left of each AI subscription allowance, with ASCII burndown graphs. Only when the user types /um or $um.";
 
 /** The template's frontmatter fields and its body. */
