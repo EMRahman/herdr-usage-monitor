@@ -22,6 +22,15 @@ const LIGHT_WORD = { untapped: "untapped", "on-pace": "on pace", tight: "tight" 
 const ORDER = ["claude", "codex", "antigravity"];
 // Antigravity's "Five Hour Limit Remaining" says more than a phone line has room for.
 const shortLabel = (label) => String(label).replace(/\s+limit remaining$/i, "");
+const DAY = 86_400_000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "3:56 PM". */
+const clock = (t) => {
+  const d = new Date(t);
+  return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
+};
+/** "Nov 23". */
+const day = (t) => `${MONTHS[new Date(t).getMonth()]} ${new Date(t).getDate()}`;
 const providerName = (id) => NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
 
 /** A text bar: "[######----]" with `cells` cells inside, filled to pct. */
@@ -79,31 +88,41 @@ function suggestionLines(report, provider, group, width) {
   return wrap(`> ${picked.text}`, width - 2, "    ").map((l, i) => (i ? l : `  ${l}`));
 }
 
+/** The report with only `account`'s entry for a provider listed in report.others. */
+function forAccount(report, provider, account) {
+  const others = report.others ?? [];
+  if (!others.some((p) => p.id === provider)) return report;
+  return { ...report, others: others.filter((p) => p.id !== provider || (p.account || null) === account) };
+}
+
 /** Every provider's limits, resets you hold, and suggestion, as lines of at most `width`. */
 export function statusLines(report, now, width) {
   const contract = windowsContract(report, now);
   const lines = [];
-  const held = heldResets(report, now);
   const seenResets = new Set();
   for (const pool of contract.pools) {
     const base = pool.provider;
+    // A provider can report several accounts (in report.others): judge each by its own readings.
+    const own = forAccount(report, base, pool.account);
     const title = pool.name ? `${providerName(base)} · ${pool.name}` : providerName(base);
     const plan = pool.plan ? ` (${pool.plan})` : "";
     lines.push("", `${title}${plan}`);
     if (!pool.windows.length) {
-      const problem = (report.others ?? []).find((p) => p.id === base)?.problem;
+      const problem = (own.others ?? []).find((p) => p.id === base)?.problem;
       lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
     }
     for (const w of pool.windows) lines.push(...windowLines(w, width, now));
-    if (!seenResets.has(base)) {
-      seenResets.add(base);
-      for (const entry of held.filter((e) => e.provider === base)) {
+    // Antigravity's model groups share one account and its resets: list them once.
+    const resetKey = `${base}\u0000${pool.account ?? ""}`;
+    if (!seenResets.has(resetKey)) {
+      seenResets.add(resetKey);
+      for (const entry of heldResets(own, now).filter((e) => e.provider === base)) {
         const label = entry.count > 1 ? `${entry.label} (${entry.count})` : entry.label;
         const note = resetNote(entry);
         lines.push(...wrap(`↻ ${label}${note ? ` · ${note}` : ""}`, width - 2, "    ").map((l, i) => (i ? l : `  ${l}`)));
       }
     }
-    lines.push(...suggestionLines(report, base, pool.name ?? null, width));
+    lines.push(...suggestionLines(own, base, pool.name ?? null, width));
   }
   return lines;
 }
@@ -153,10 +172,15 @@ export function graphLines(chart, width, now) {
   const nowCol = Math.round(((now - chart.start) / span) * cols);
   const axis = Array.from({ length: cols }, (_, c) => (c === nowCol ? "^" : "-")).join("");
   lines.push(`${" ".repeat(GUTTER - 1)}+${axis}`);
-  const from = localTime(chart.start, false, new Date(now));
-  const to = localTime(chart.end, false, new Date(now));
-  const gap = Math.max(1, cols + 1 - from.length - to.length);
-  lines.push(`${" ".repeat(GUTTER - 1)}${from}${" ".repeat(gap)}${to}`);
+  // Short ends so both fit under the axis: the clock for a window under a day, else the date.
+  const end = (t) => (chart.length < DAY ? clock(t) : day(t));
+  const from = end(chart.start);
+  const to = end(chart.end);
+  const room = cols + 1;
+  const ends = from.length + 1 + to.length <= room
+    ? `${from}${" ".repeat(room - from.length - to.length)}${to}`
+    : to.padStart(room).slice(-room);
+  lines.push(`${" ".repeat(GUTTER - 1)}${ends}`);
   return lines;
 }
 

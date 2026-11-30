@@ -4106,6 +4106,13 @@ var NAMES = {
 var LIGHT_WORD = { untapped: "untapped", "on-pace": "on pace", tight: "tight" };
 var ORDER = ["claude", "codex", "antigravity"];
 var shortLabel = (label) => String(label).replace(/\s+limit remaining$/i, "");
+var DAY3 = 86400000;
+var MONTHS2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var clock = (t) => {
+  const d = new Date(t);
+  return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
+};
+var day = (t) => `${MONTHS2[new Date(t).getMonth()]} ${new Date(t).getDate()}`;
 var providerName = (id) => NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
 function bar(pct, cells) {
   const filled = Math.max(0, Math.min(cells, Math.round(pct / 100 * cells)));
@@ -4155,31 +4162,38 @@ function suggestionLines(report, provider, group, width) {
     return [];
   return wrap(`> ${picked.text}`, width - 2, "    ").map((l, i) => i ? l : `  ${l}`);
 }
+function forAccount(report, provider, account) {
+  const others = report.others ?? [];
+  if (!others.some((p) => p.id === provider))
+    return report;
+  return { ...report, others: others.filter((p) => p.id !== provider || (p.account || null) === account) };
+}
 function statusLines(report, now, width) {
   const contract = windowsContract(report, now);
   const lines = [];
-  const held = heldResets(report, now);
   const seenResets = new Set;
   for (const pool of contract.pools) {
     const base = pool.provider;
+    const own = forAccount(report, base, pool.account);
     const title = pool.name ? `${providerName(base)} \xB7 ${pool.name}` : providerName(base);
     const plan = pool.plan ? ` (${pool.plan})` : "";
     lines.push("", `${title}${plan}`);
     if (!pool.windows.length) {
-      const problem = (report.others ?? []).find((p) => p.id === base)?.problem;
+      const problem = (own.others ?? []).find((p) => p.id === base)?.problem;
       lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
     }
     for (const w of pool.windows)
       lines.push(...windowLines(w, width, now));
-    if (!seenResets.has(base)) {
-      seenResets.add(base);
-      for (const entry of held.filter((e) => e.provider === base)) {
+    const resetKey = `${base}\x00${pool.account ?? ""}`;
+    if (!seenResets.has(resetKey)) {
+      seenResets.add(resetKey);
+      for (const entry of heldResets(own, now).filter((e) => e.provider === base)) {
         const label = entry.count > 1 ? `${entry.label} (${entry.count})` : entry.label;
         const note = resetNote(entry);
         lines.push(...wrap(`\u21BB ${label}${note ? ` \xB7 ${note}` : ""}`, width - 2, "    ").map((l, i) => i ? l : `  ${l}`));
       }
     }
-    lines.push(...suggestionLines(report, base, pool.name ?? null, width));
+    lines.push(...suggestionLines(own, base, pool.name ?? null, width));
   }
   return lines;
 }
@@ -4224,10 +4238,12 @@ function graphLines(chart, width, now) {
   const nowCol = Math.round((now - chart.start) / span * cols);
   const axis = Array.from({ length: cols }, (_, c) => c === nowCol ? "^" : "-").join("");
   lines.push(`${" ".repeat(GUTTER - 1)}+${axis}`);
-  const from = localTime(chart.start, false, new Date(now));
-  const to = localTime(chart.end, false, new Date(now));
-  const gap = Math.max(1, cols + 1 - from.length - to.length);
-  lines.push(`${" ".repeat(GUTTER - 1)}${from}${" ".repeat(gap)}${to}`);
+  const end = (t) => chart.length < DAY3 ? clock(t) : day(t);
+  const from = end(chart.start);
+  const to = end(chart.end);
+  const room = cols + 1;
+  const ends = from.length + 1 + to.length <= room ? `${from}${" ".repeat(room - from.length - to.length)}${to}` : to.padStart(room).slice(-room);
+  lines.push(`${" ".repeat(GUTTER - 1)}${ends}`);
   return lines;
 }
 var rank = (id) => ORDER.includes(id) ? ORDER.indexOf(id) : ORDER.length;

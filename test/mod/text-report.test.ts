@@ -72,6 +72,31 @@ describe("text report", () => {
     for (const line of lines) expect(line.length).toBeLessThanOrEqual(40);
   });
 
+  test("judges each account of a provider by its own readings", () => {
+    const account = (name: string, used: number) => ({
+      id: "cursor", account: name, plan: null, problem: null,
+      windows: [{ kind: "session", scope: null, used_percent: used, resets_at: at(2 * HOUR) }],
+    });
+    const out = textReport({ report: { ...REPORT, others: [account("a@x", 99), account("b@x", 1)] }, now, graph: false,
+      provider: "cursor", width: 60 });
+    const [first, second] = out.split("\nCursor").slice(1);
+    expect(first).toContain("1%");
+    expect(second).toContain("99%");
+    const advice = (part: string) => part.split("\n").find((line) => line.trim().startsWith(">"));
+    expect(advice(first)).not.toBe(advice(second));
+  });
+
+  test("fits a weekly graph's ends within the narrowest width, across a new year", () => {
+    const newYear = Date.parse("2027-01-02T22:52:00Z");
+    const weekly = { ...CHART, label: "7d weekly", length: 7 * DAY, start: newYear - 4 * DAY, end: newYear + 3 * DAY,
+      reset: new Date(newYear + 3 * DAY).toISOString(), runs: [[newYear - 4 * DAY, newYear, 40]] as Array<[number, number, number]> };
+    for (const width of [28, 40]) {
+      const lines = graphLines(weekly, width, newYear);
+      for (const line of lines) expect(line.length).toBeLessThanOrEqual(width);
+      expect(lines.at(-1)).toMatch(/Dec \d+ +Jan \d+$/);
+    }
+  });
+
   test("adds graphs after the status and survives no readings", () => {
     const out = textReport({ report: REPORT, burndowns: [CHART], now });
     expect(out).toContain("Burndown");
