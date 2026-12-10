@@ -78,6 +78,11 @@ const env = {
   HC_RUNTIME: join(root, "runtime"),
   HC_SOCKET: join(root, "runtime", "hc.sock"),
   TZ: "UTC",
+  // The installer writes the /um skill into each agent's own folder, outside Herdr's: these keep
+  // any it might still write inside the throwaway folder, not the person's real skills.
+  CLAUDE_CONFIG_DIR: join(root, "agents", "claude"),
+  CODEX_HOME: join(root, "agents", "codex"),
+  GEMINI_HOME: join(root, "agents", "gemini"),
 };
 
 function run(command: string, ...args: string[]): string {
@@ -167,7 +172,8 @@ async function capturePreviewAllowances() {
 async function installReadout() {
   // The installer builds on the main layout, which Herdr writes as it starts.
   for (let i = 0; i < 40 && !existsSync(join(appHome, "layouts", "main.json")); i += 1) await Bun.sleep(250);
-  run("bun", join(repo, "herdr-app", "install.ts"));
+  // --no-skill: the /um skill would name this window's throwaway bridge, deleted at the end.
+  run("bun", join(repo, "herdr-app", "install.ts"), "--no-skill");
   copyFileSync(join(import.meta.dir, "sample-bridge.js"), join(mod, "bridge.js"));
   writeFileSync(join(mod, "config.json"), JSON.stringify({ bun: process.execPath }));
   writeFileSync(join(mod, "main.js"), mainFor("allowances"));
