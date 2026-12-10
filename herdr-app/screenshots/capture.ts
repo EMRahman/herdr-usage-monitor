@@ -6,9 +6,10 @@
 //
 // It writes docs/herdr-app-allowances.png, docs/herdr-app-burndown.png,
 // docs/herdr-app-historical.png and docs/herdr-app-sidebar.png (the readout, at 2x), and repaints
-// two cards inside herdr-app/preview.png: Allowances, which features Claude's card with its
-// Suggestion, and Burndown. The rest of the preview (its paper, headline, the "spare at this
-// pace" callout, and the compact History card) is a fixed design and stays as it is.
+// the pictures inside herdr-app/preview.png's cards: Allowances, Claude's card with its Suggestion,
+// and under it the sidebar readout; Burndown, Claude's 5h session and 7d weekly side by side; and
+// History, the tokens-by-model bars. The rest of the preview (its paper, headline, card frames and
+// titles) is a fixed design and stays as it is.
 //
 // Nothing real is read or changed. The window gets its own Herdr home, terminal core, data and
 // cache folders, with telemetry off. The installer puts the readout into that home's layout, then
@@ -17,6 +18,7 @@
 // failure.
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { type LayoutNode, findNode } from "../layout.ts";
 import { SHOT_TIME } from "./sample-bridge.js";
 
 const repo = resolve(import.meta.dir, "..", "..");
@@ -31,24 +33,49 @@ const DIALOG = [WIDTH * 0.05, HEIGHT * 0.05, WIDTH * 0.9, HEIGHT * 0.9];
 // the footer's first row.
 const SIDEBAR = [0, 776, 534, 254];
 
-// Where a view's card goes in the preview: a rect of the window shot, scaled and placed as the
-// preview was laid out. Each rect's edges sit on the card's plain background.
-const PREVIEW: Record<string, Array<{ from: number[]; scale: number; at: number[] }>> = {
-  burndown: [{ from: [109, 196, 486, 156], scale: 0.825, at: [607.025, 256.15] }], // Claude 5h session
-};
+// A picture in one of the preview's slots. Its strips are rects of a window shot, each inside a
+// card's border, so their edges sit on the card's plain background; they're scaled and laid one
+// under the other (column) or side by side (row, `gap` apart), centered in the slot. The slot,
+// `clear`, is first cleared to its own background, the color at `sample`.
+interface Slot {
+  strips: number[][];
+  scale: number;
+  stack: "column" | "row";
+  gap?: number;
+  clear: number[];
+  sample: number[];
+}
 
-// The preview's Allowances card shows Claude's card, drawn in a dialog narrowed to about the
-// card's width (this share of the window). The card is too tall for the slot, so two of its strips
-// go in, one under the other: its title and windows, then its Suggestion, leaving out the resets
-// and credits between them. Each `from` is inside the card's border in that shot, at the same x
-// and width. The slot is cleared to its own background (`sample`) first, then the strips are
-// centered in it.
-const ALLOWANCES_DIALOG = 0.34;
-const ALLOWANCES = {
-  strips: [[596, 166, 548, 254], [596, 638, 548, 56]],
-  scale: 0.73,
-  clear: [81, 261, 446, 232],
-  sample: [80, 380],
+// The breakdown's slots, each shot in a dialog narrowed (to `dialog`, a share of the window's
+// width) so its card is about the slot's width:
+// - Allowances: Claude's card is too tall for the slot, so two of its strips go in: its title and
+//   windows, then its Suggestion, leaving out the resets and credits between them.
+// - Burndown: Claude's 5h session and 7d weekly charts, side by side.
+// - History: the tokens-by-model bars and their legend, from the shorter plot of the Both mode.
+const PREVIEW: Array<Slot & { view: string; dialog: number; prefs?: object }> = [
+  {
+    view: "allowances", dialog: 0.34,
+    strips: [[596, 166, 548, 254], [596, 638, 548, 56]], scale: 0.73, stack: "column",
+    clear: [81, 261, 446, 232], sample: [80, 380],
+  },
+  {
+    view: "burndown", dialog: 0.1925,
+    strips: [[726, 304, 288, 160], [726, 481, 288, 160]], scale: 0.74, stack: "row", gap: 14,
+    clear: [586, 256, 443, 129], sample: [583, 320],
+  },
+  {
+    view: "historical", dialog: 0.4425, prefs: { groupBy: "model", chartMode: "both", lineMode: "cumulative" },
+    strips: [[513, 479, 720, 204]], scale: 0.613, stack: "column",
+    clear: [586, 461, 443, 129], sample: [583, 520],
+  },
+];
+
+// The readout's slot, under Claude's card in Allowances: the readout's header and provider rows,
+// shot at 200% with the sidebar widened to READOUT_SIDEBAR px so its bars fill the slot's width.
+const READOUT_SIDEBAR = 480;
+const READOUT: Slot = {
+  strips: [[16, 805, 920, 152]], scale: 0.474, stack: "column",
+  clear: [84, 511, 441, 74], sample: [79, 548],
 };
 
 const need = (name: string) => {
@@ -95,13 +122,14 @@ function run(command: string, ...args: string[]): string {
 
 // The mod's main.js, opening on one view, with its clock frozen at the sample's time: Date.now()
 // and new Date() both, so labels that name the day agree with the sample's.
-function mainFor(view: string): string {
+function mainFor(view: string, prefs?: object): string {
   const source = readFileSync(join(modSource, "main.js"), "utf8");
   const opening = 'this.view = "allowances";';
   if (source.split(opening).length !== 2) throw new Error(`main.js no longer sets ${opening}`);
   const initialView = [`this.view = ${JSON.stringify(view)};`];
   if (view === "historical") {
-    initialView.push('setShared(CHART_PREFS, { groupBy: "type", lineMode: "cumulative" });');
+    const chart = prefs ?? { groupBy: "type", lineMode: "cumulative" };
+    initialView.push(`setShared(CHART_PREFS, ${JSON.stringify(chart)});`);
   }
   const lines = source.replace(opening, initialView.join("\n")).split("\n");
   const lastImport = lines.findLastIndex((line) => line.startsWith("import "));
@@ -139,31 +167,39 @@ async function waitForWindow() {
   throw new Error("The Herdr window didn't start within 30 seconds.");
 }
 
-// Claude's card, with its Suggestion, into the preview's Allowances card.
-async function capturePreviewAllowances() {
+// One of the breakdown's pictures, shot in a narrowed dialog, into its preview slot.
+async function capturePreviewCard({ view, dialog, prefs, ...slot }: (typeof PREVIEW)[number]) {
   const manifestFile = join(mod, "mod.json");
   const manifest = readFileSync(manifestFile, "utf8");
-  writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(manifest), overlay: { width: ALLOWANCES_DIALOG, height: 0.9 } }));
-  writeFileSync(join(mod, "main.js"), mainFor("allowances"));
+  writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(manifest), overlay: { width: dialog, height: 0.9 } }));
+  writeFileSync(join(mod, "main.js"), mainFor(view, prefs));
   await Bun.sleep(1000);
   run(herdr, "do", "mod.open", "--name", "usage-monitor");
   await Bun.sleep(3000);
   const problems = errors();
   if (problems.length) throw new Error(`Herdr reported: ${JSON.stringify(problems)}`);
-  const shot = join(root, "allowances-narrow.png");
+  const shot = join(root, `${view}-narrow.png`);
   run(herdr, "shot", shot);
   run(herdr, "do", "mod.open", "--name", "usage-monitor");
   writeFileSync(manifestFile, manifest);
+  fillSlot(shot, slot);
+}
+
+// A slot of the preview, cleared, with its strips of the shot centered in it.
+function fillSlot(shot: string, { strips, scale, stack, gap = 0, clear, sample }: Slot) {
   const img = join(root, "img");
-  const { strips, scale, clear, sample } = ALLOWANCES;
   run(img, "fill", preview, ...clear.map(String), ...sample.map(String));
-  const [, , width] = strips[0];
-  const height = strips.reduce((sum, [, , , h]) => sum + h, 0) * scale;
-  const x = clear[0] + (clear[2] - width * scale) / 2;
-  let y = clear[1] + (clear[3] - height) / 2;
+  const along = stack === "row" ? 2 : 3;
+  const across = stack === "row" ? 3 : 2;
+  const length = strips.reduce((sum, strip) => sum + strip[along] * scale, 0) + gap * (strips.length - 1);
+  const breadth = Math.max(...strips.map((strip) => strip[across] * scale));
+  const [left, top, width, height] = clear;
+  let x = left + (width - (stack === "row" ? length : breadth)) / 2;
+  let y = top + (height - (stack === "row" ? breadth : length)) / 2;
   for (const strip of strips) {
     run(img, "paste", shot, ...strip.map(String), String(scale), String(x), String(y), preview);
-    y += strip[3] * scale;
+    if (stack === "row") x += strip[2] * scale + gap;
+    else y += strip[3] * scale;
   }
 }
 
@@ -194,6 +230,22 @@ async function captureSidebar() {
   const out = join(repo, "docs", "herdr-app-sidebar.png");
   run(join(root, "img"), "crop", shot, ...SIDEBAR.map(String), out);
   console.log(`Wrote ${out}`);
+
+  // The readout again, in a wider sidebar, for the preview. Switching away and back reloads the
+  // layout with the new width.
+  const layoutFile = join(appHome, "layouts", "herdr-with-usage.json");
+  const layout = JSON.parse(readFileSync(layoutFile, "utf8")) as LayoutNode;
+  const sidebar = findNode(layout, "sidebar");
+  if (!sidebar) throw new Error("The capture layout has no sidebar.");
+  sidebar.size = { px: READOUT_SIDEBAR };
+  writeFileSync(layoutFile, JSON.stringify(layout, null, 2));
+  run(herdr, "do", "layout.switch", "--name", "main");
+  await Bun.sleep(1000);
+  run(herdr, "do", "layout.switch", "--name", "herdr-with-usage");
+  await Bun.sleep(2500);
+  const wide = join(root, "sidebar-wide.png");
+  run(herdr, "shot", wide);
+  fillSlot(wide, READOUT);
 }
 
 function errors(): unknown[] {
@@ -211,13 +263,9 @@ async function capture(view: string) {
   run(herdr, "shot", shot);
   run(herdr, "do", "mod.open", "--name", "usage-monitor");
 
-  const img = join(root, "img");
   const out = join(repo, "docs", `herdr-app-${view}.png`);
-  run(img, "crop", shot, ...DIALOG.map(String), out);
+  run(join(root, "img"), "crop", shot, ...DIALOG.map(String), out);
   console.log(`Wrote ${out}`);
-  for (const { from, scale, at } of PREVIEW[view] ?? []) {
-    run(img, "paste", shot, ...from.map(String), String(scale), ...at.map(String), preview);
-  }
 }
 
 setUp();
@@ -228,9 +276,9 @@ try {
   await capture("allowances");
   await capture("burndown");
   await capture("historical");
-  await capturePreviewAllowances();
-  console.log(`Updated ${preview}`);
+  for (const card of PREVIEW) await capturePreviewCard(card);
   await captureSidebar();
+  console.log(`Updated ${preview}`);
 } finally {
   Bun.spawnSync([herdr, "do", "app.quit"], { env, stdout: "ignore", stderr: "ignore" });
   if (await Promise.race([app.exited.then(() => true), Bun.sleep(10_000).then(() => false)]) === false) app.kill();
