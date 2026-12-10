@@ -71,7 +71,7 @@ Every limit resets on a clock. If you used it evenly, the share left would match
 
 | Light | Meaning |
 |---|---|
-| 🟢 **Untapped** | At least 20 points more allowance left than time left: at this pace, some of it resets unused. Also Claude usage credits expiring within 3 days. |
+| 🟢 **Untapped** | At least 20 points more allowance left than time left: at this pace, some of it resets unused. A window with nothing used yet (100% left) is untapped from its start. Also Claude usage credits expiring within 3 days. |
 | 🟡 **On pace** | Within 20 points either way. |
 | 🔴 **Tight** | 10% or less left, or 20 points behind: it runs out before the reset. |
 

@@ -419,3 +419,17 @@ test("the readout's session bar takes the 5h window's pace", async () => {
   expect(agy.timeLeft).toBeCloseTo(20);
   expect(sessionLight({}, "cursor", 50, now)).toEqual({ level: null });
 });
+
+test("a window with nothing used yet is untapped from its start", async () => {
+  const { light } = await import("../../herdr-app/mods/usage-monitor/pace.js");
+  const length = 5 * HOUR;
+  // Minutes in, still 100% left: under 20 points ahead, but none of it is used.
+  expect(light({ remaining: 100, resetsAt: at(length * 0.95), length, now }))
+    .toMatchObject({ level: "untapped", unused: true });
+  // An hour or more in, it's 20+ points ahead anyway, and the spare is worth quoting.
+  const later = light({ remaining: 100, resetsAt: at(length * 0.7), length, now });
+  expect(later.level).toBe("untapped");
+  expect(later.unused).toBeUndefined();
+  // Any use at all goes back to the pace rule.
+  expect(light({ remaining: 99, resetsAt: at(length * 0.95), length, now }).level).toBe("pace");
+});

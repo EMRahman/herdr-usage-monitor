@@ -24,6 +24,7 @@ export function resetIcon(t, dim = false, size = 10) {
 }
 
 function paceNote(lit) {
+  if (lit.unused) return "Unused so far";
   if (!Number.isFinite(lit.spare)) return "";
   const points = Math.round(Math.abs(lit.spare));
   return lit.level === "untapped" ? `≈${points}% spare at this pace`
@@ -290,7 +291,7 @@ function untapped(t, spares, held, report) {
               ? `Stay steady on weekly (${Math.round(row.weeklyRemaining)}% left · resets in ${duration(row.weeklyMsLeft)})`
               : row.credit
                 ? `expires in ${duration(row.msLeft)}`
-                : [`${row.remaining}% left`, Number.isFinite(row.spare) ? `≈${Math.round(row.spare)}% spare` : "",
+                : [`${row.remaining}% left`, row.unused ? "unused so far" : Number.isFinite(row.spare) ? `≈${Math.round(row.spare)}% spare` : "",
                   Number.isFinite(row.msLeft) && row.msLeft > 0 ? `resets in ${duration(row.msLeft)}` : ""]
                   .filter(Boolean).join(" · ")))))
     .when(held.length > 0, (el) => el.child(heldSection(t, held)));

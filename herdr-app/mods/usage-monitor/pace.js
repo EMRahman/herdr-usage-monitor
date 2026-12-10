@@ -32,6 +32,8 @@ export function windowLength(text) {
  * level: "untapped" (under pace: capacity will go unused), "pace", "tight" (will run out), or
  * null when there's nothing to judge. timeLeft: % of the window still to run, when known.
  * spare: allowance % minus time % (positive: ahead, unused).
+ * A window with nothing used yet is untapped from its start, before it's 20 points ahead; then
+ * `unused` is set, as its spare is too small to be worth quoting.
  */
 export function light({ remaining, resetsAt, length, now = Date.now() }) {
   if (!Number.isFinite(remaining)) return { level: null };
@@ -44,6 +46,7 @@ export function light({ remaining, resetsAt, length, now = Date.now() }) {
   }
   const timeLeft = Math.min(100, (msLeft / length) * 100);
   const spare = remaining - timeLeft;
+  if (remaining >= 100 && spare < MARGIN) return { level: "untapped", msLeft, timeLeft, spare, unused: true };
   const level = spare >= MARGIN ? "untapped" : spare <= -MARGIN ? "tight" : "pace";
   return { level, msLeft, timeLeft, spare };
 }

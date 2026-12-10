@@ -111,7 +111,9 @@ history across models.
   pace would put the allowance. More allowance left than time left means
   capacity will go unused:
   - 🟢 **Untapped** (`#2fbf71`): 20 or more points more allowance than time
-    left. Also a Codex reset credit expiring within 3 days.
+    left, or nothing used yet (100% left), however early in the window: its
+    caption then says "Unused so far" in place of the spare. Also a Codex
+    reset credit expiring within 3 days.
   - 🟡 **On pace** (`#d4a72c`): within 20 points either way.
   - 🔴 **Tight** (`#e5534b`): 10% or less left, or 20 or more points behind,
     so it runs out before the reset.
