@@ -1,7 +1,8 @@
 // JSON bridge for the desktop mod.
 import { fetchDetailedReport, getCachedReport, getRateLimitsAsync } from "../src/fetcher.ts";
 import { readHistorical, type Horizon } from "../src/history/historical.ts";
-import { accountId, accountNames, labelAccounts, readBurndowns, recordReport, reportedCharts } from "../src/history/burndown.ts";
+import { accountId, accountNames, BURN_KEEP_MS, labelAccounts, readBurndowns, readHistory, recordReport, reportedCharts,
+  withBurns } from "../src/history/burndown.ts";
 import { latestModelActivity, readPrompts, readModelUsage, syncModelUsage } from "../src/history/model-usage.ts";
 import { planProviderRefreshes } from "../src/refresh-policy.ts";
 import { formatSummary, summaryParts } from "../src/usage-summary.ts";
@@ -102,7 +103,7 @@ const recent = async () => {
   return { ...cached, ttl: plan.ttls };
 };
 
-const report = mode === "--cached"
+let report = mode === "--cached"
   ? (await getCachedReport(DAY_MS)) ?? (await getCachedReport(DAY_MS, { allowPartial: true }))
   : (force ? null : await recent()) ?? await fetchDetailedReport({ force, activity, now });
 try {
@@ -110,6 +111,14 @@ try {
   if (report) recordReport(report);
 } catch (error) {
   console.warn("Couldn't record allowance history:", error instanceof Error ? error.message : error);
+}
+try {
+  // Each limit's recent burst, from the readings just recorded and those before them. Worked out
+  // on every read and never cached, as it changes with the clock.
+  const at = Date.now();
+  report = withBurns(report, readHistory(undefined, at - 2 * BURN_KEEP_MS), at);
+} catch (error) {
+  console.warn("Couldn't read recent allowance readings:", error instanceof Error ? error.message : error);
 }
 
 if (text) {

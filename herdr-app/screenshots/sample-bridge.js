@@ -81,6 +81,10 @@ const report = {
   ] },
 };
 
+// A burst on Opus, as the real bridge finds in the latest readings: 4 points an hour empties its
+// last 12% in 3 hours, well before the weekly reset.
+report.claude.windows.find((w) => w.label === "7d Opus").burn = { perHour: 4, runsOutAt: now + 3 * hour };
+
 function sampleTokenCounts(total) {
   const input = Math.round(total * 0.32);
   const output = Math.round(total * 0.18);

@@ -4,7 +4,7 @@
 // time left. More allowance left than time left means you're under pace: at this rate some of it
 // resets unused ("untapped"). Much less means you'll run out before the reset ("tight").
 
-import { duration } from "./time.js";
+import { duration, localTime } from "./time.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -39,16 +39,73 @@ export function light({ remaining, resetsAt, length, now = Date.now() }) {
   if (!Number.isFinite(remaining)) return { level: null };
   const reset = Date.parse(resetsAt ?? "");
   const msLeft = Number.isFinite(reset) ? reset - now : null;
-  if (remaining <= 10) return { level: "tight", msLeft };
+  if (remaining <= 10) return { level: "tight", msLeft, ...forecast({ remaining, resetsAt, length, now }) };
   if (msLeft === null || msLeft <= 0 || !length) {
     // No clock to judge pace by: go by what's left.
     return { level: remaining >= 70 ? "untapped" : remaining <= 25 ? "tight" : "pace", msLeft };
   }
   const timeLeft = Math.min(100, (msLeft / length) * 100);
   const spare = remaining - timeLeft;
-  if (remaining >= 100 && spare < MARGIN) return { level: "untapped", msLeft, timeLeft, spare, unused: true };
+  const ahead = forecast({ remaining, resetsAt, length, now });
+  if (remaining >= 100 && spare < MARGIN) return { level: "untapped", msLeft, timeLeft, spare, unused: true, ...ahead };
   const level = spare >= MARGIN ? "untapped" : spare <= -MARGIN ? "tight" : "pace";
-  return { level, msLeft, timeLeft, spare };
+  return { level, msLeft, timeLeft, spare, ...ahead };
+}
+
+/**
+ * Where a window is heading if it keeps being used at its average rate so far: `projected`, the
+ * % of it used by the reset (over 100 when it runs out first), and `runsOutAt`, when it runs out
+ * (ms), or null when it lasts. {} when there's no clock to judge by, or nothing left to forecast.
+ * The time gone is counted as at least a tenth of the window, so a little use in its first
+ * minutes doesn't project to several times the allowance.
+ */
+export function forecast({ remaining, resetsAt, length, now = Date.now() }) {
+  const reset = Date.parse(resetsAt ?? "");
+  if (!Number.isFinite(remaining) || !Number.isFinite(reset) || reset <= now || !(length > 0)) return {};
+  const used = Math.max(0, 100 - remaining);
+  if (used >= 100) return {};
+  const start = reset - length;
+  const elapsed = Math.min(length, Math.max(now - start, length / 10));
+  const projected = (used * length) / elapsed;
+  const runsOut = used > 0 && projected > 100 ? now + ((100 - used) * elapsed) / used : null;
+  return { projected, runsOutAt: runsOut !== null && runsOut < reset ? Math.round(runsOut) : null };
+}
+
+const MINUTE = 60_000;
+
+/** A run-out time to the 10 minutes in a window under a day, else to the half hour: it moves
+ *  between readings, and a precise one would claim more than the forecast knows. */
+export function roundRunOut(ms, length) {
+  const step = (length && length < DAY ? 10 : 30) * MINUTE;
+  return Math.round(ms / step) * step;
+}
+
+/** A rate as said: "6", "1.5". */
+export function formatRate(perHour) {
+  return String(perHour >= 10 ? Math.round(perHour) : Math.round(perHour * 10) / 10);
+}
+
+/**
+ * What a window is heading for, in a few words, for a caption, a tooltip or /um, or null when
+ * there's nothing to say. A recent burst (`burn`, the bridge's { perHour, runsOutAt } from the
+ * last readings) speaks first, while its run-out is ahead: it warns sooner than the average
+ * does. `when` formats a time.
+ * warn: true when the window runs out before its reset.
+ */
+export function outlook(lit, burn, length, when, now = Date.now()) {
+  // A burst whose run-out has passed (the readings it came from are old) says nothing.
+  if (burn && Number.isFinite(burn.runsOutAt) && burn.runsOutAt > now) {
+    return { text: `Runs out ~${when(roundRunOut(burn.runsOutAt, length))} at the recent ${formatRate(burn.perHour)}%/h`, warn: true };
+  }
+  if (Number.isFinite(lit?.runsOutAt)) {
+    return { text: `Runs out ~${when(roundRunOut(lit.runsOutAt, length))} at this pace`, warn: true };
+  }
+  if (lit?.unused) return { text: "Unused so far", warn: false };
+  if (!Number.isFinite(lit?.projected)) return null;
+  const unused = Math.round(100 - lit.projected);
+  if (lit.level === "untapped" && unused > 0) return { text: `≈${unused}% unused at this pace`, warn: false };
+  if (lit.level === "tight") return { text: "Lasts until the reset at this pace", warn: false };
+  return null;
 }
 
 /**
@@ -507,20 +564,26 @@ export function providerSuggestion(report, id, now = Date.now()) {
  * limits with what's left and when it resets, then the resets it holds.
  */
 export function providerDetail(report, id, name, now = Date.now()) {
-  const limit = (label, remaining, resetsAt) => {
+  // A limit that runs out before its reset says when, at its recent or average rate.
+  const limit = (label, remaining, resetsAt, length, burn) => {
     const ms = Date.parse(resetsAt ?? "") - now;
-    return `${label}: ${Math.round(remaining)}% left${ms > 0 ? ` · resets in ${duration(ms)}` : ""}`;
+    const ahead = outlook(light({ remaining, resetsAt, length, now }), burn, length,
+      (t) => localTime(t, false, new Date(now)), now);
+    return `${label}: ${Math.round(remaining)}% left${ms > 0 ? ` · resets in ${duration(ms)}` : ""}`
+      + (ahead?.warn ? ` · ${ahead.text.charAt(0).toLowerCase()}${ahead.text.slice(1)}` : "");
   };
   const left = (used) => 100 - Math.round(used);
   const other = (report?.others ?? []).find((provider) => provider.id === id);
   const limits = id === "claude" || id === "codex"
-    ? (report?.[id]?.windows ?? []).map((entry) => limit(entry.label, left(entry.used_percent), entry.resets_at))
+    ? (report?.[id]?.windows ?? []).map((entry) => limit(entry.label, left(entry.used_percent), entry.resets_at,
+      windowLength(entry.label), entry.burn))
     : id === "antigravity"
       ? (report?.antigravity?.groups ?? []).flatMap((group) => (group.buckets ?? [])
-        .map((entry) => limit(`${group.name} · ${entry.label}`, entry.remaining_percent, entry.resets_at)))
+        .map((entry) => limit(`${group.name} · ${entry.label}`, entry.remaining_percent, entry.resets_at,
+          windowLength(entry.label), entry.burn)))
       : (other?.windows ?? []).map((entry) => limit(
         [WINDOW_NAMES[entry.kind] ?? entry.kind, entry.scope].filter(Boolean).join(" · "),
-        left(entry.used_percent), entry.resets_at));
+        left(entry.used_percent), entry.resets_at, windowLength(entry.kind), entry.burn));
   const problem = other?.problem === "expired" ? "Sign-in expired" : other?.problem;
   const resets = heldResets(report, now).filter((entry) => entry.provider === id).map((entry) => [
     entry.count > 1 ? `${entry.label} (${entry.count})` : entry.label,

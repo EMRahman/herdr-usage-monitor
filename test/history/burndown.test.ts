@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openHistoryDatabase } from "../../src/history/db.ts";
 import type { FullReport } from "../../src/fetcher.ts";
-import { BUCKETS, accountId, burndowns, labelAccounts, readBurndowns, readHistory, recordReport, reportedCharts, runs, samplesFrom, type Entry } from "../../src/history/burndown.ts";
+import { BUCKETS, accountId, burnRate, burndowns, labelAccounts, readBurndowns, readHistory, recordReport, reportedCharts, runs, samplesFrom, withBurns, type Entry } from "../../src/history/burndown.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -314,5 +314,75 @@ describe("reportedCharts", () => {
       ["cursor", accountId("a@x")], ["cursor", accountId("b@x")], ["claude", accountId("me@x")],
       ["codex", accountId("any@x")], ["grok", undefined],
     ]);
+  });
+});
+
+describe("burnRate", () => {
+  const WEEKLY_RESET = iso(NOW + 3 * DAY);
+  // Readings every 3 minutes for the last half hour, losing `perHour` points an hour from `from`.
+  const steady = (from: number, perHour: number, reset: string | null = WEEKLY_RESET) =>
+    Array.from({ length: 11 }, (_, i) => ({
+      t: NOW - 30 * MINUTE + i * 3 * MINUTE,
+      left: round1(from - perHour * (i * 3) / 60),
+      reset,
+    }));
+  const round1 = (v: number) => Math.round(v * 10) / 10;
+
+  test("a fast burst says its rate and when it runs out", () => {
+    // 30% → 25% over half an hour: 10%/h, so the last 25% goes in 2.5 hours.
+    expect(burnRate(steady(30, 10), NOW)).toEqual({ perHour: 10, runsOutAt: NOW + 2.5 * HOUR });
+  });
+
+  test("a steady trickle that lasts past the horizon says nothing", () => {
+    expect(burnRate(steady(30, 2), NOW)).toBeNull();
+  });
+
+  test("a burst that runs out only after the reset says nothing", () => {
+    expect(burnRate(steady(30, 10, iso(NOW + HOUR)), NOW)).toBeNull();
+  });
+
+  test("needs 20 minutes of readings and 2 points of use", () => {
+    expect(burnRate(steady(30, 10).slice(-6), NOW)).toBeNull();
+    expect(burnRate(steady(30, 3), NOW)).toBeNull();
+  });
+
+  test("starts after a reset inside the window, and leaves out an earlier window's readings", () => {
+    const reset = [...steady(30, 10).slice(0, 8), { t: NOW - 6 * MINUTE, left: 100, reset: WEEKLY_RESET },
+      { t: NOW, left: 98, reset: WEEKLY_RESET }];
+    expect(burnRate(reset, NOW)).toBeNull();
+    const old = steady(30, 10).map((r, i) => (i < 8 ? { ...r, left: 90, reset: iso(NOW - 4 * DAY) } : r));
+    expect(burnRate(old, NOW)).toBeNull();
+  });
+
+  test("a reading a point back up is noise, not a reset", () => {
+    const noisy = steady(30, 10);
+    noisy[noisy.length - 1] = { ...noisy.at(-1)!, left: 26 };
+    noisy[noisy.length - 2] = { ...noisy.at(-2)!, left: 25 };
+    expect(burnRate(noisy, NOW)?.runsOutAt).toBeGreaterThan(NOW);
+  });
+});
+
+describe("withBurns", () => {
+  test("puts each limit's burst on its window, for the report's own account", () => {
+    const report: FullReport = {
+      timestamp: NOW,
+      codex: { account: "me", plan: "pro", resets: { available: 0, items: [] }, windows: [
+        { label: "5h session", used_percent: 75, resets_at: iso(NOW + 4 * HOUR) },
+        { label: "Weekly", used_percent: 40, resets_at: iso(NOW + 3 * DAY) },
+      ] },
+      others: [],
+    };
+    const a = accountId("me");
+    const entries: Entry[] = [
+      { t: NOW - 30 * MINUTE, s: [{ p: "codex", a, w: "5h session", left: 35, reset: iso(NOW + 4 * HOUR) },
+        { p: "codex", a: accountId("someone else"), w: "Weekly", left: 90, reset: iso(NOW + 3 * DAY) }] },
+      { t: NOW, s: [{ p: "codex", a, w: "5h session", left: 25, reset: iso(NOW + 4 * HOUR) },
+        { p: "codex", a: accountId("someone else"), w: "Weekly", left: 70, reset: iso(NOW + 3 * DAY) }] },
+    ];
+    const next = withBurns(report, entries, NOW);
+    expect(next!.codex!.windows[0]!.burn).toEqual({ perHour: 20, runsOutAt: NOW + 1.25 * HOUR });
+    expect(next!.codex!.windows[1]!.burn).toBeUndefined();
+    expect(report.codex!.windows[0]!.burn).toBeUndefined();
+    expect(withBurns(null, entries, NOW)).toBeNull();
   });
 });

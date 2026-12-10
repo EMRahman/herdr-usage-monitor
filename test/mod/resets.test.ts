@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { adviseUntapped, heldResets, providerDetail, providerSuggestion, resetNote } from "../../herdr-app/mods/usage-monitor/pace.js";
+import { localTime } from "../../herdr-app/mods/usage-monitor/time.js";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -99,7 +100,8 @@ test("a provider's hover names only that provider: its limits, then its resets",
   expect(providerDetail(report, "claude", "Claude", now)).toBe([
     "Claude",
     "5h session: 62% left · resets in 2h 30m",
-    "7d weekly: 38% left · resets in 3d 12h",
+    // 62% gone in half the week runs out 51.5h on, to the half hour.
+    `7d weekly: 38% left · resets in 3d 12h · runs out ~${localTime(Date.parse("2026-11-26T13:00:00Z"), false, new Date(now))} at this pace`,
     "",
     "Resets you hold",
     "One full limit reset · expires in 15d 0h · run /limit-reset",

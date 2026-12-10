@@ -5,7 +5,7 @@
 // Pure: no Herdr imports, so `bun test` runs it. The bridge (usage-json.ts --text) feeds it.
 
 import { windowsContract } from "./contract.js";
-import { LIGHT_LABEL, heldResets, light, providerSuggestion, resetNote } from "./pace.js";
+import { LIGHT_LABEL, heldResets, light, outlook, providerSuggestion, resetNote } from "./pace.js";
 import { duration, localTime, sampleStatus } from "./time.js";
 
 export const DEFAULT_WIDTH = 40;
@@ -72,7 +72,8 @@ function resetText(resetsAt, now) {
   return ms > 0 ? `resets in ${duration(ms)} · ${localTime(at, false, new Date(now))}` : "reset due";
 }
 
-/** One limit: its name and light, then its bar and % left, then when it resets. */
+/** One limit: its name and light, then its bar and % left, then when it resets and where it's
+ *  heading ("runs out ~3:40 PM at the recent 9%/h", "≈50% unused at this pace"). */
 function windowLines(w, width, now) {
   const lightWord = LIGHT_WORD[w.light];
   const pct = `${Math.round(w.leftPct)}%`.padStart(4);
@@ -81,6 +82,12 @@ function windowLines(w, width, now) {
   lines.push(`  ${bar(w.leftPct, Math.max(6, width - 2 - 2 - 5))} ${pct}`);
   const reset = resetText(w.resetsAt, now);
   if (reset) lines.push(...wrap(reset, width - 4, "    ").map((l, i) => (i ? l : `    ${l}`)));
+  const lit = light({ remaining: w.leftPct, resetsAt: w.resetsAt, length: w.lengthMs, now });
+  const ahead = outlook(lit, w.burn, w.lengthMs, (t) => localTime(t, false, new Date(now)), now);
+  if (ahead) {
+    const text = `${ahead.warn ? "! " : ""}${ahead.text.charAt(0).toLowerCase()}${ahead.text.slice(1)}`;
+    lines.push(...wrap(text, width - 4, "    ").map((l, i) => (i ? l : `    ${l}`)));
+  }
   return lines;
 }
 

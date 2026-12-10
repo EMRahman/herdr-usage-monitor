@@ -50,6 +50,17 @@ const REPORT = {
   ttl: { claude: 180_000, codex: 3_600_000, antigravity: 3_600_000, others: 900_000 },
 };
 
+test("a window's recent burst passes through, and only a whole one", () => {
+  const burn = { perHour: 12, runsOutAt: now + HOUR };
+  const report = { timestamp: now, others: [], claude: { account: "me", plan: "pro", windows: [
+    { label: "5h session", used_percent: 60, resets_at: at(2 * HOUR), burn },
+    { label: "7d weekly", used_percent: 10, resets_at: at(3 * DAY), burn: { perHour: 3 } },
+  ] } };
+  const [session, weekly] = windowsContract(report, now).pools[0].windows;
+  expect(session.burn).toEqual(burn);
+  expect(weekly).not.toHaveProperty("burn");
+});
+
 describe("windowsContract", () => {
   const contract = windowsContract(REPORT, now, now + 1);
   const pool = (id: string) => contract.pools.find((p: { id: string }) => p.id === id);
