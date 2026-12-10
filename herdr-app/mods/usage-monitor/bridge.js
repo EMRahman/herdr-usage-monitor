@@ -3384,6 +3384,8 @@ function light({ remaining, resetsAt, length, now = Date.now() }) {
   }
   const timeLeft = Math.min(100, msLeft / length * 100);
   const spare = remaining - timeLeft;
+  if (remaining >= 100 && spare < MARGIN)
+    return { level: "untapped", msLeft, timeLeft, spare, unused: true };
   const level = spare >= MARGIN ? "untapped" : spare <= -MARGIN ? "tight" : "pace";
   return { level, msLeft, timeLeft, spare };
 }

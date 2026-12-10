@@ -27,8 +27,9 @@ const preview = join(repo, "herdr-app", "preview.png");
 const WIDTH = 1740;
 const HEIGHT = 1040;
 const DIALOG = [WIDTH * 0.05, HEIGHT * 0.05, WIDTH * 0.9, HEIGHT * 0.9];
-// The sidebar's foot at 200%: the readout's row, then Settings and Add machine.
-const SIDEBAR = [0, 826, 534, 204];
+// The sidebar's foot at 200%: the readout (its header and the sample's three provider rows), then
+// the footer's first row.
+const SIDEBAR = [0, 776, 534, 254];
 
 // Where a view's card goes in the preview: a rect of the window shot, scaled and placed as the
 // preview was laid out. Each rect's edges sit on the card's plain background.
@@ -113,6 +114,8 @@ function setUp() {
   mkdirSync(mod, { recursive: true });
   writeFileSync(join(appHome, "window.json"),
     JSON.stringify({ state: "windowed", bounds: [80, 38, WIDTH, HEIGHT] }));
+  // Skips the welcome: a floating window that overlay.close leaves open, over the sidebar.
+  writeFileSync(join(appHome, "shared.json"), JSON.stringify({ "frame.welcomed": "skipped" }));
   const skip = new Set(["bridge.js", "main.js", "config.json", "gpui-kit.d.ts", "jsconfig.json"]);
   for (const file of readdirSync(modSource)) {
     if (!skip.has(file)) copyFileSync(join(modSource, file), join(mod, file));
@@ -172,8 +175,8 @@ async function installReadout() {
   await Bun.sleep(3000);
 }
 
-// The readout and the sidebar rows below it, at 2x: Herdr zoomed to 200%, with the welcome
-// dialog closed so it doesn't cover the sidebar.
+// The readout and the sidebar rows below it, at 2x: Herdr zoomed to 200%, with any dialog
+// closed so it doesn't cover the sidebar.
 async function captureSidebar() {
   run(herdr, "do", "overlay.close");
   writeFileSync(join(appHome, "settings.json"), JSON.stringify({ zoom: 2 }));

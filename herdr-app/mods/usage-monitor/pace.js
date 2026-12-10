@@ -32,6 +32,8 @@ export function windowLength(text) {
  * level: "untapped" (under pace: capacity will go unused), "pace", "tight" (will run out), or
  * null when there's nothing to judge. timeLeft: % of the window still to run, when known.
  * spare: allowance % minus time % (positive: ahead, unused).
+ * A window with nothing used yet is untapped from its start, before it's 20 points ahead; then
+ * `unused` is set, as its spare is too small to be worth quoting.
  */
 export function light({ remaining, resetsAt, length, now = Date.now() }) {
   if (!Number.isFinite(remaining)) return { level: null };
@@ -44,8 +46,36 @@ export function light({ remaining, resetsAt, length, now = Date.now() }) {
   }
   const timeLeft = Math.min(100, (msLeft / length) * 100);
   const spare = remaining - timeLeft;
+  if (remaining >= 100 && spare < MARGIN) return { level: "untapped", msLeft, timeLeft, spare, unused: true };
   const level = spare >= MARGIN ? "untapped" : spare <= -MARGIN ? "tight" : "pace";
   return { level, msLeft, timeLeft, spare };
+}
+
+/**
+ * The light for the session window behind a readout figure (summaryParts' pick: the 5h window,
+ * or Antigravity's fullest 5h bucket, or another provider's session window), for its bar and
+ * pace tick. `remaining` is the figure shown. { level: null } when the report has no such window.
+ */
+export function sessionLight(report, id, remaining, now = Date.now()) {
+  const pick = sessionWindow(report, id);
+  return pick ? light({ remaining, resetsAt: pick.resetsAt, length: pick.length, now }) : { level: null };
+}
+
+function sessionWindow(report, id) {
+  if (id === "claude" || id === "codex") {
+    const windows = report?.[id]?.windows ?? [];
+    const w = windows.find((entry) => entry.label.includes("5h")) ?? windows[0];
+    return w && { resetsAt: w.resets_at, length: windowLength(w.label) };
+  }
+  if (id === "antigravity") {
+    const buckets = (report?.antigravity?.groups ?? []).flatMap((group) => group.buckets ?? [])
+      .filter((bucket) => /5h|Five Hour/.test(bucket.label));
+    const fullest = buckets.sort((a, b) => b.remaining_percent - a.remaining_percent)[0];
+    return fullest && { resetsAt: fullest.resets_at, length: 5 * HOUR };
+  }
+  const provider = (report?.others ?? []).find((entry) => entry.id === id);
+  const w = provider?.windows?.find((entry) => entry.kind === "session") ?? provider?.windows?.[0];
+  return w && { resetsAt: w.resets_at, length: windowLength(w.kind) };
 }
 
 /** Expiring credits: untapped when they expire soon, otherwise nothing to flag. */
