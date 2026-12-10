@@ -10,16 +10,23 @@ history across models.
 
 ## What you see
 
-- **The readout** is a 36px block in the sidebar, directly above the
-  Settings / Add machine footer, on the sidebar's `chrome` background with a
-  1px `border` line above. One 28px row, 8px in from each side, like the
-  footer's rows: a 14px gauge icon (`gauge.svg`), then each provider's name
-  and % left in 12px text, 8px apart. Names are `muted`, figures are
-  `foreground`; a figure at 30% or less is yellow (`ansi3`) and at 10% or less
-  red (`blocked`). The icon takes the colour of the lowest figure, `muted`
-  when all are healthy and `blocked` on an error.
+- **The readout** is a block in the sidebar, directly above the Settings /
+  Add machine footer, on the sidebar's `chrome` background with a 1px
+  `border` line above, 8px in from each side like the footer's rows. A 28px
+  header row holds a 14px gauge icon (`gauge.svg`) and "5h session" in 12px
+  `muted` text. Under it, one 18px row per provider for its 5-hour session:
+  its logo, a 4px bar filled to the % left in its traffic light's colour with
+  a white (`foreground`) 2px tick where an even pace would be (as in the
+  breakdown), then "N%" right-aligned in 12px `foreground` text; a figure at
+  30% or less is yellow (`ansi3`) and at 10% or less red (`blocked`). A
+  provider with a note (auth expired) shows it in place of the bar. Held
+  resets follow the figure. The figure (34px) and the reset mark (22px) have
+  fixed columns on every row, so every bar is the same length. The block sizes itself to its rows with
+  `layout.resize`: 36px with no figures, plus 18px per provider and 6px
+  below. The icon takes the colour of the lowest figure, `muted` when all are
+  healthy and `blocked` on an error.
 - **On the folded sidebar rail** (under 160px wide), only the gauge shows,
-  centred, with the same colour.
+  centred, with the same colour, and the block goes back to 36px.
 - **The right-hand Usage panel** opens from a **Usage** button at the end of
   the tab bar, after Herdr's Files and Changes and drawn like them (26px,
   6px radius, 12px text, a 14px gauge, `selected` while open). It's our own

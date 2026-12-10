@@ -6,7 +6,7 @@ import { breakdown, resetIcon } from "./breakdown.js";
 import { CONSUMERS_KEY, hasConsumers, WINDOWS_KEY, windowsContract } from "./contract.js";
 import { PROVIDER_NAMES } from "./burndown.js";
 import { normalizeChartPrefs, offsetForTimestamp } from "./historical.js";
-import { heldResets, providerDetail, RESET_COLOR, resetNote } from "./pace.js";
+import { heldResets, lightColor, providerDetail, RESET_COLOR, resetNote, sessionLight } from "./pace.js";
 import { focusedProvider, PANEL_ID, rightPanel } from "./panel.js";
 import { hasFreshAllowance } from "./time.js";
 
@@ -16,6 +16,12 @@ const REVISION = `${ID}.revision`;
 const CHART_PREFS = `${ID}.chartPrefs`;
 const PINNED_PROVIDER = `${ID}.pinnedProvider`;
 const POLL_MS = 60_000;
+// The readout: a header row with the gauge, then a row per provider; with no rows, 28px plus
+// 4px above and below, like the footer's rows.
+const HEADER_PX = 28;
+const ROW_PX = 18;
+const BOTTOM_PX = 6;
+const READOUT_PX = HEADER_PX + 8;
 const RESULT_MS = 5_000;
 const BACKFILL_DELAY_MS = 300;
 const VIEWS = ["allowances", "burndown", "historical"];
@@ -643,11 +649,10 @@ export default class UsageMonitor extends View {
     for (const entry of held) counts[entry.provider] = (counts[entry.provider] ?? 0) + entry.count;
     const summary = [error || snapshot?.summary || "Usage Monitor", heldSummary(held, parts)].filter(Boolean).join("\n\n");
     const tooltip = hasPanel && collapsed ? `${summary}\nRight-click to toggle the Burndown panel` : summary;
-    const readout = h_flex().id("usage-details").min_w(0).h(28).px(8).gap(9).items_center().rounded(8)
-      .when(hasButton, (el) => el.flex_1().px(4).gap(7))
-      .when(collapsed, (el) => el.w(32).px(0).justify_center())
+    const readout = v_flex().id("usage-details").min_w(0).flex_1().rounded(8)
       .text_size(13).text_color(t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .when(collapsed, (el) => el.flex_none().w(32))
       // Folded or without figures, one tooltip covers the readout; otherwise each provider has its own.
       .when(collapsed || parts.length === 0, (el) => el.tooltip(tooltip))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -657,34 +662,65 @@ export default class UsageMonitor extends View {
       }))
       .on_click(() => run("mod.open", { name: ID }))
       // Folded, a dot on the gauge stands in for the reset marks after each provider's figure.
-      .child(div().id("usage-gauge").relative().flex_none().size(14)
-        .when(!collapsed && parts.length > 0, (el) => el.tooltip(error || "Usage Monitor: click for every limit and reset"))
-        .child(svg(`mods/${ID}/gauge.svg`).size(14).text_color(tint))
-        .when(collapsed && held.length > 0, (el) => el.child(div().absolute().top(-2).right(-3).size(7)
-          .rounded_full().border(1).border_color(t.chrome).bg(RESET_COLOR))))
-      .when(!collapsed, (el) => el.child(parts.length === 0
-        ? div().truncate().child(error ? "Usage unavailable" : "Usage")
-        : h_flex().min_w(0).gap(8).text_size(12).overflow_hidden().children(parts.map((part) =>
-          h_flex().id(`usage-${part.id}`).flex_none().gap(4).items_center()
-            .tooltip(providerDetail(snapshot?.report, part.id, PROVIDER_NAMES[part.id] ?? part.name))
-            .child(logo(part))
-            .child(div().text_color(levelColor(t, part.remaining) ?? t.foreground)
-              .child(part.note ?? `${part.remaining}%`))
-            .when(Boolean(counts[part.id]), (el) => el.child(resetBadge(t, counts[part.id])))))));
+      .child(h_flex().min_w(0).h(HEADER_PX).px(collapsed ? 0 : 8).gap(9).items_center()
+        .when(collapsed, (el) => el.justify_center())
+        .when(hasButton, (el) => el.px(4).gap(7))
+        .child(div().id("usage-gauge").relative().flex_none().size(14)
+          .when(!collapsed && parts.length > 0, (el) => el.tooltip(error || "Usage Monitor: click for every limit and reset"))
+          .child(svg(`mods/${ID}/gauge.svg`).size(14).text_color(tint))
+          .when(collapsed && held.length > 0, (el) => el.child(div().absolute().top(-2).right(-3).size(7)
+            .rounded_full().border(1).border_color(t.chrome).bg(RESET_COLOR))))
+        .when(!collapsed, (el) => el.child(div().truncate().text_size(12)
+          .child(error && parts.length === 0 ? "Usage unavailable" : parts.length ? "5h session" : "Usage"))))
+      // One row per provider: its logo, a bar filled to its 5h % left in its light's colour with
+      // a tick where an even pace would be, then the figure and any held resets.
+      .when(!collapsed && parts.length > 0, (el) => el.child(v_flex().pb(BOTTOM_PX).px(8).when(hasButton, (el) => el.px(4))
+        .children(parts.map((part) => sessionRow(t, part, sessionLight(snapshot?.report, part.id, part.remaining),
+          counts[part.id], providerDetail(snapshot?.report, part.id, PROVIDER_NAMES[part.id] ?? part.name))))));
+
+    // The block is sized to its rows: the readout grows a row per provider, back to one folded.
+    const px = collapsed || parts.length === 0 ? READOUT_PX : READOUT_PX + parts.length * ROW_PX + BOTTOM_PX;
+    if (!checking() && findNode(root, ID)?.size?.px !== px && this.requestedPx !== px) {
+      this.requestedPx = px;
+      cx.spawn(async () => run("layout.resize", { id: ID, px }));
+    }
 
     return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).py(4)
       .when(hasButton, (el) => el.px(4))
       .when(collapsed, (el) => el.px(0).items_center())
-      .child(h_flex().min_w(0).w_full().gap(3).items_center()
+      .child(h_flex().min_w(0).w_full().gap(3).items_start()
         .when(collapsed, (el) => el.justify_center())
         .child(readout)
-        .when(hasButton, (el) => el.child(h_flex().id("usage-toggle-panel").w(24).h(28).flex_none()
+        .when(hasButton, (el) => el.child(h_flex().id("usage-toggle-panel").w(24).h(HEADER_PX).flex_none()
           .justify_center().items_center().rounded(5).cursor_pointer()
           .bg(panelOpen ? t.selected : t.chrome).text_color(panelOpen ? t.foreground : t.muted)
           .hover((s) => s.bg(t.hover)).tooltip(panelOpen ? "Close Burndown panel" : "Open Burndown panel")
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => togglePanel(panelOpen))
           .child(svg("mods/workspace-chrome/panel-right.svg").size(14)))));
   }
+}
+
+// Fixed columns after each bar: "100%", then a reset mark with a count ("↻3").
+const FIGURE_PX = 34;
+const RESET_SLOT_PX = 22;
+
+// A provider's row in the readout: logo, a 4px bar of its 5h % left in the light's colour with a
+// white tick at an even pace (as in the breakdown), then "N%" and any held resets. A note (auth
+// expired, say) takes the bar's place.
+function sessionRow(t, part, lit, resets, detail) {
+  const value = Number.isFinite(part.remaining) ? Math.max(0, Math.min(100, part.remaining)) : null;
+  return h_flex().id(`usage-${part.id}`).h(ROW_PX).gap(7).items_center().text_size(12).tooltip(detail)
+    .child(logo(part))
+    .child(value === null
+      ? div().flex_1().min_w(0).truncate().text_color(t.muted).child(part.note ?? "")
+      : div().relative().flex_1().min_w(0).h(4).rounded(2).bg(t.raised)
+        .child(div().h_full().w(`${value}%`).rounded(2).bg(lightColor(t, lit.level)))
+        .when(Number.isFinite(lit.timeLeft), (bar) => bar.child(div().absolute().top(-3).h(10).w(2).rounded(1)
+          .left(`${Math.max(0, Math.min(99, lit.timeLeft))}%`).bg(t.foreground))))
+    .when(value !== null, (el) => el.child(div().flex_none().w(FIGURE_PX).text_right()
+      .text_color(levelColor(t, value) ?? t.foreground).child(`${value}%`)))
+    // A fixed slot for held resets on every row, so every bar is the same length.
+    .child(h_flex().flex_none().w(RESET_SLOT_PX).when(Boolean(resets), (el) => el.child(resetBadge(t, resets))));
 }
 
 // The Usage panel's toggle at the end of the tab bar, drawn like Herdr's own Files and Changes

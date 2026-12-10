@@ -404,3 +404,18 @@ test("providerSuggestion implements the three guiding rules across coding agents
     text: "Use up remaining weekly (80% left), then use a reset (expires in 12h 0m)",
   });
 });
+
+test("the readout's session bar takes the 5h window's pace", async () => {
+  const { sessionLight } = await import("../../herdr-app/mods/usage-monitor/pace.js");
+  // Halfway through the 5h window with 90% left: the tick sits at 50%, well ahead of pace.
+  const claude = sessionLight({ claude: { windows: [window("7d weekly", 7 * DAY, 0.5, 40),
+    window("5h session", 5 * HOUR, 0.5, 90)] } }, "claude", 90, now);
+  expect(claude).toMatchObject({ level: "untapped", timeLeft: 50 });
+  // Antigravity's figure is its fullest 5h bucket, so its tick is that bucket's.
+  const agy = sessionLight({ antigravity: { groups: [
+    { buckets: [{ label: "5h limit", remaining_percent: 30, resets_at: at(4 * HOUR) }] },
+    { buckets: [{ label: "5h limit", remaining_percent: 80, resets_at: at(1 * HOUR) }] },
+  ] } }, "antigravity", 80, now);
+  expect(agy.timeLeft).toBeCloseTo(20);
+  expect(sessionLight({}, "cursor", 50, now)).toEqual({ level: null });
+});

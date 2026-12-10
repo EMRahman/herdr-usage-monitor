@@ -27,8 +27,9 @@ const preview = join(repo, "herdr-app", "preview.png");
 const WIDTH = 1740;
 const HEIGHT = 1040;
 const DIALOG = [WIDTH * 0.05, HEIGHT * 0.05, WIDTH * 0.9, HEIGHT * 0.9];
-// The sidebar's foot at 200%: the readout's row, then Settings and Add machine.
-const SIDEBAR = [0, 826, 534, 204];
+// The sidebar's foot at 200%: the readout (its header and the sample's three provider rows), then
+// the footer.
+const SIDEBAR = [0, 706, 534, 324];
 
 // Where a view's card goes in the preview: a rect of the window shot, scaled and placed as the
 // preview was laid out. Each rect's edges sit on the card's plain background.
