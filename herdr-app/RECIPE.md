@@ -99,6 +99,12 @@ history across models.
     (`#e5534b`) where it was 20 or more behind. Each run is cut at the 48ths
     of the window and measured against the pace at each piece's middle, so
     the band steps down beside the dots. Gaps in the readings stay clear.
+  - A limit that runs out before its reset (see **Forecasts**) says so in red
+    under the reset line, "Runs out ~3:40 PM at the recent 18%/h", and the
+    plot projects it: 2px dots in the tight colour from the last reading down
+    to 0% at the run-out, ending in a 5px dot. `--history` gives each chart
+    its burst (`chartBurns`). The right-hand panel's charts do the same, and
+    its compact allowances add the red line under the reset time.
   - Hovering the plot shows "3:40 PM · 62% left · even pace 55%" for that
     48th of the window. Claude and Codex tooltips also show the local model
     and reasoning effort combinations logged in that time slice.
@@ -137,7 +143,8 @@ history across models.
     before its reset, and then comes before the average pace.
   - Run-out times are rounded to 10 minutes in a window under a day, else to
     the half hour. The readout's hover adds a run-out to each limit that has
-    one; `/um` puts the forecast under each limit, `!` marking a run-out.
+    one, the burndown charts draw it, and `/um` puts the forecast under each
+    limit, `!` marking a run-out.
 - **Clicking the readout** or **Cmd+U** opens the breakdown; doing it again,
   Esc, Close or a click outside closes it.
 - **Refresh** asks every provider now. It's greyed out while a read is running.

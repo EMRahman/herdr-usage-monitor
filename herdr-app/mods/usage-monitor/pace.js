@@ -90,15 +90,16 @@ export function formatRate(perHour) {
  * there's nothing to say. A recent burst (`burn`, the bridge's { perHour, runsOutAt } from the
  * last readings) speaks first, while its run-out is ahead: it warns sooner than the average
  * does. `when` formats a time.
- * warn: true when the window runs out before its reset.
+ * warn: true when the window runs out before its reset, and `at` is when (ms, not rounded).
  */
 export function outlook(lit, burn, length, when, now = Date.now()) {
   // A burst whose run-out has passed (the readings it came from are old) says nothing.
   if (burn && Number.isFinite(burn.runsOutAt) && burn.runsOutAt > now) {
-    return { text: `Runs out ~${when(roundRunOut(burn.runsOutAt, length))} at the recent ${formatRate(burn.perHour)}%/h`, warn: true };
+    return { text: `Runs out ~${when(roundRunOut(burn.runsOutAt, length))} at the recent ${formatRate(burn.perHour)}%/h`,
+      warn: true, at: burn.runsOutAt };
   }
   if (Number.isFinite(lit?.runsOutAt)) {
-    return { text: `Runs out ~${when(roundRunOut(lit.runsOutAt, length))} at this pace`, warn: true };
+    return { text: `Runs out ~${when(roundRunOut(lit.runsOutAt, length))} at this pace`, warn: true, at: lit.runsOutAt };
   }
   if (lit?.unused) return { text: "Unused so far", warn: false };
   if (!Number.isFinite(lit?.projected)) return null;

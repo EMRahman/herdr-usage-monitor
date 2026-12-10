@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openHistoryDatabase } from "../../src/history/db.ts";
 import type { FullReport } from "../../src/fetcher.ts";
-import { BUCKETS, accountId, burnRate, burndowns, labelAccounts, readBurndowns, readHistory, recordReport, reportedCharts, runs, samplesFrom, withBurns, type Entry } from "../../src/history/burndown.ts";
+import { BUCKETS, accountId, burnRate, chartBurns, burndowns, labelAccounts, readBurndowns, readHistory, recordReport, reportedCharts, runs, samplesFrom, withBurns, type Entry } from "../../src/history/burndown.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -384,5 +384,21 @@ describe("withBurns", () => {
     expect(next!.codex!.windows[1]!.burn).toBeUndefined();
     expect(report.codex!.windows[0]!.burn).toBeUndefined();
     expect(withBurns(null, entries, NOW)).toBeNull();
+  });
+});
+
+describe("chartBurns", () => {
+  test("gives a chart its limit's burst, matched by provider, account, group and label", () => {
+    const a = accountId("me");
+    const reset = iso(NOW + 4 * HOUR);
+    const entries: Entry[] = [
+      { t: NOW - 30 * MINUTE, s: [{ p: "codex", a, w: "5h session", left: 35, reset }] },
+      { t: NOW, s: [{ p: "codex", a, w: "5h session", left: 25, reset }] },
+    ];
+    const chart = { provider: "codex", account: a, label: "5h session", length: 5 * HOUR, start: NOW - HOUR,
+      end: NOW + 4 * HOUR, left: 25, reset, runs: [] as Array<[number, number, number]> };
+    const [withBurn, other] = chartBurns([chart, { ...chart, label: "Weekly" }], entries, NOW);
+    expect(withBurn!.burn).toEqual({ perHour: 20, runsOutAt: NOW + 1.25 * HOUR });
+    expect(other!.burn).toBeUndefined();
   });
 });

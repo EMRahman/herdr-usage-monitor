@@ -3413,10 +3413,14 @@ function formatRate(perHour) {
 }
 function outlook(lit, burn, length, when, now = Date.now()) {
   if (burn && Number.isFinite(burn.runsOutAt) && burn.runsOutAt > now) {
-    return { text: `Runs out ~${when(roundRunOut(burn.runsOutAt, length))} at the recent ${formatRate(burn.perHour)}%/h`, warn: true };
+    return {
+      text: `Runs out ~${when(roundRunOut(burn.runsOutAt, length))} at the recent ${formatRate(burn.perHour)}%/h`,
+      warn: true,
+      at: burn.runsOutAt
+    };
   }
   if (Number.isFinite(lit?.runsOutAt)) {
-    return { text: `Runs out ~${when(roundRunOut(lit.runsOutAt, length))} at this pace`, warn: true };
+    return { text: `Runs out ~${when(roundRunOut(lit.runsOutAt, length))} at this pace`, warn: true, at: lit.runsOutAt };
   }
   if (lit?.unused)
     return { text: "Unused so far", warn: false };
@@ -4037,6 +4041,15 @@ function burnRates(entries, now = Date.now()) {
   }
   return rates;
 }
+function chartBurns(charts, entries, now = Date.now()) {
+  const rates = burnRates(entries, now);
+  if (!rates.size)
+    return charts;
+  return charts.map((chart) => {
+    const burn = rates.get(sampleKey({ p: chart.provider, a: chart.account, g: chart.group, w: chart.label }));
+    return burn ? { ...chart, burn } : chart;
+  });
+}
 function withBurns(report, entries, now = Date.now()) {
   if (!report)
     return report;
@@ -4471,7 +4484,7 @@ if (mode === "--prompts") {
 if (mode === "--history") {
   const cached = await getCachedReport(DAY_MS, { allowPartial: true });
   const now = Date.now();
-  const burndowns = labelAccounts(readBurndowns(undefined, now), accountNames(cached));
+  const burndowns = chartBurns(labelAccounts(readBurndowns(undefined, now), accountNames(cached)), readHistory(undefined, now - 2 * BURN_KEEP_MS), now);
   const activeAccounts = Object.fromEntries([
     ["claude", accountId(cached?.claude?.account)],
     ["codex", accountId(cached?.codex?.account)],

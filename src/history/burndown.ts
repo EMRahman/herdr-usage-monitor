@@ -48,6 +48,8 @@ export interface Burndown {
   left: number;
   reset: string | null;
   runs: Array<[number, number, number]>;
+  /** The limit's recent burst, added by the bridge's --history (chartBurns). */
+  burn?: Burn;
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -361,6 +363,16 @@ export function burnRates(entries: Entry[], now = Date.now()): Map<string, Burn>
     if (burn) rates.set(key, burn);
   }
   return rates;
+}
+
+/** Each chart with its limit's burst, from the history's recent entries, as `burn`. */
+export function chartBurns(charts: Burndown[], entries: Entry[], now = Date.now()): Burndown[] {
+  const rates = burnRates(entries, now);
+  if (!rates.size) return charts;
+  return charts.map((chart) => {
+    const burn = rates.get(sampleKey({ p: chart.provider, a: chart.account, g: chart.group, w: chart.label }));
+    return burn ? { ...chart, burn } : chart;
+  });
 }
 
 /** The report with each limit's burst (from the history's recent entries) on its window, as

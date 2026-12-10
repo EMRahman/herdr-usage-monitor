@@ -1,8 +1,8 @@
 // JSON bridge for the desktop mod.
 import { fetchDetailedReport, getCachedReport, getRateLimitsAsync } from "../src/fetcher.ts";
 import { readHistorical, type Horizon } from "../src/history/historical.ts";
-import { accountId, accountNames, BURN_KEEP_MS, labelAccounts, readBurndowns, readHistory, recordReport, reportedCharts,
-  withBurns } from "../src/history/burndown.ts";
+import { accountId, accountNames, BURN_KEEP_MS, chartBurns, labelAccounts, readBurndowns, readHistory, recordReport,
+  reportedCharts, withBurns } from "../src/history/burndown.ts";
 import { latestModelActivity, readPrompts, readModelUsage, syncModelUsage } from "../src/history/model-usage.ts";
 import { planProviderRefreshes } from "../src/refresh-policy.ts";
 import { formatSummary, summaryParts } from "../src/usage-summary.ts";
@@ -39,7 +39,8 @@ if (mode === "--prompts") {
 if (mode === "--history") {
   const cached = await getCachedReport(DAY_MS, { allowPartial: true });
   const now = Date.now();
-  const burndowns = labelAccounts(readBurndowns(undefined, now), accountNames(cached));
+  const burndowns = chartBurns(labelAccounts(readBurndowns(undefined, now), accountNames(cached)),
+    readHistory(undefined, now - 2 * BURN_KEEP_MS), now);
   const activeAccounts = Object.fromEntries([
     ["claude", accountId(cached?.claude?.account)], ["codex", accountId(cached?.codex?.account)],
     ["antigravity", accountId(cached?.antigravity?.account)],

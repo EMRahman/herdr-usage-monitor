@@ -36,9 +36,12 @@ function metric(t, label, percent, caption, lit = { level: null }, amount = "", 
   const value = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : null;
   const reset = lit.level === "reset";
   const color = reset ? (lit.urgent ? RESET_COLOR : t.foreground) : lit.level ? lightColor(t, lit.level) : t.muted;
-  const ahead = compact ? { text: lit.level === "tight" ? LIGHT_LABEL.tight : "", warn: false } : paceNote(lit);
-  const note = ahead.text;
-  const noteColor = ahead.warn ? lightColor(t, "tight") : color;
+  // Compact (the right-hand panel), a run-out gets a line of its own under the caption; other
+  // forecasts are left out for room.
+  const ahead = paceNote(lit);
+  const warning = compact && ahead.warn ? ahead.text : "";
+  const note = compact ? (lit.level === "tight" ? LIGHT_LABEL.tight : "") : ahead.text;
+  const noteColor = ahead.warn && !compact ? lightColor(t, "tight") : color;
   const figure = value !== null ? `${value}% left` : amount;
   return v_flex().gap(compact ? 2 : 5).py(compact ? 3 : 5).child(h_flex().justify_between().gap(12)
     .child(h_flex().min_w(0).gap(6).items_center()
@@ -54,7 +57,9 @@ function metric(t, label, percent, caption, lit = { level: null }, amount = "", 
     .when(Boolean(caption || note), (el) => el.child(h_flex().gap(6).text_size(11)
       .when(!compact || Boolean(caption), (row) => row.child(div().min_w(0).text_color(t.muted)
         .when(compact, (el) => el.truncate().tooltip(caption)).child(caption || "")))
-      .when(Boolean(note), (row) => row.child(div().flex_none().text_color(noteColor).child(note)))));
+      .when(Boolean(note), (row) => row.child(div().flex_none().text_color(noteColor).child(note)))))
+    .when(Boolean(warning), (el) => el.child(div().min_w(0).truncate().tooltip(warning).text_size(11)
+      .text_color(lightColor(t, "tight")).child(warning)));
 }
 
 // A card and its rough height in rows, used to balance the columns.

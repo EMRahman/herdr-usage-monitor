@@ -52,7 +52,7 @@ describe("outlook", () => {
   test("a recent burst speaks first, with its rate", () => {
     const burn = { perHour: 12.34, runsOutAt: now + 2 * HOUR + 4 * MINUTE };
     expect(outlook(lit(60, FIVE / 2), burn, FIVE, when, now)).toEqual({
-      text: `Runs out ~${when(now + 2 * HOUR)} at the recent 12%/h`, warn: true,
+      text: `Runs out ~${when(now + 2 * HOUR)} at the recent 12%/h`, warn: true, at: burn.runsOutAt,
     });
     // Once its run-out has passed, the burst is old news.
     expect(outlook(lit(60, FIVE / 2), burn, FIVE, when, burn.runsOutAt + 1)).toBeNull();
