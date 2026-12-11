@@ -3,7 +3,8 @@
 // "usage-monitor.consumers". Usage Queue is the first such mod.
 //
 // Raw numbers, not verdicts: a consumer judges pace from leftPct, resetsAt and lengthMs itself.
-// `light` is for display only.
+// `light` is for display only. A window may carry `burn`, { perHour, runsOutAt }: the rate the
+// latest readings show it's being used at, when that empties it within hours and before its reset.
 //
 // Pure: no Herdr imports, so `bun test` runs it.
 
@@ -33,7 +34,11 @@ const finite = (value) => (Number.isFinite(value) ? value : null);
 const isPct = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
 const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
-function contractWindow(label, leftPct, resetsAt, kindText, now) {
+// A burst the bridge found in the latest readings: { perHour, runsOutAt (ms) }.
+const validBurn = (burn) => (Number.isFinite(burn?.perHour) && Number.isFinite(burn?.runsOutAt)
+  ? { perHour: burn.perHour, runsOutAt: burn.runsOutAt } : null);
+
+function contractWindow(label, leftPct, resetsAt, kindText, now, burn = null) {
   const left = Math.max(0, Math.min(100, Number(leftPct)));
   const reset = Date.parse(resetsAt ?? "");
   const lengthMs = windowLength(kindText);
@@ -44,12 +49,13 @@ function contractWindow(label, leftPct, resetsAt, kindText, now) {
     resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
     lengthMs,
     light: LIGHTS[light({ remaining: left, resetsAt, length: lengthMs, now }).level] ?? null,
+    ...(validBurn(burn) ? { burn: validBurn(burn) } : {}),
   };
 }
 
 const usedWindows = (list, now) => (list ?? [])
   .filter((w) => isPct(w?.used_percent))
-  .map((w) => contractWindow(w.label, 100 - Number(w.used_percent), w.resets_at, w.label, now));
+  .map((w) => contractWindow(w.label, 100 - Number(w.used_percent), w.resets_at, w.label, now, w.burn));
 
 function claudeResets(claude) {
   return (claude.limit_resets ?? []).map((reset, i) => ({
@@ -109,7 +115,7 @@ export function windowsContract(report, now = Date.now(), checkedAt = now) {
         models: String(group.models ?? "").split(",").map((m) => m.trim()).filter(Boolean),
         windows: (group.buckets ?? [])
           .filter((b) => isPct(b?.remaining_percent))
-          .map((b) => contractWindow(b.label, Number(b.remaining_percent), b.resets_at, b.label, now)),
+          .map((b) => contractWindow(b.label, Number(b.remaining_percent), b.resets_at, b.label, now, b.burn)),
       });
     }
     for (const p of report.others ?? []) {
@@ -119,7 +125,7 @@ export function windowsContract(report, now = Date.now(), checkedAt = now) {
         windows: p.windows
           .filter((w) => isPct(w?.used_percent))
           .map((w) => contractWindow([w.kind, w.scope].filter(Boolean).join(" · "), 100 - Number(w.used_percent),
-            w.resets_at, w.kind, now)),
+            w.resets_at, w.kind, now, w.burn)),
         heldResets: p.resets?.available > 0
           ? [{ id: "credits", label: "Reset credits", count: p.resets.available, expiresAt: p.resets.expires_at ?? null, usableNow: true }]
           : [],

@@ -57,7 +57,7 @@ history across models.
     spinner and elapsed seconds.
   - An **Untapped allowance** panel across the full width (a card with a green
     border when anything is listed): every untapped window, soonest reset
-    first, as `● Claude  5h session ··· 47% left · ≈27% spare · resets in 1h 0m`.
+    first, as `● Claude  5h session ··· 47% left · ≈60% unused at this pace · resets in 1h 0m`.
     A legend at the right: ● Untapped ● On pace ● Tight. With nothing
     untapped it says "Nothing is going unused: every allowance is on pace or
     tight."
@@ -67,7 +67,10 @@ history across models.
     the light's colour, a 4px bar filled to the % left in that colour, a white
     2px tick where an even pace would be, and a caption with the reset
     countdown and time ("Resets in 1h 0m · 12:20 PM", or "Nov 25, 8:58 AM" on
-    another day), plus "≈27% spare at this pace" or "≈24% short at this pace".
+    another day), plus where it's heading (see **Forecasts** below): "Runs out
+    ~3:40 PM at the recent 18%/h" or "Runs out ~4:30 PM at this pace" in the
+    tight colour, "≈60% unused at this pace" for an untapped one, or "Lasts
+    until the reset at this pace" for a tight one that makes it.
   - Antigravity groups its limits under each model group's name and models.
     Codex lists its reset credits with their expiry. Claude's Extra usage shows
     the spend and balance with a grey bar and no light.
@@ -96,6 +99,12 @@ history across models.
     (`#e5534b`) where it was 20 or more behind. Each run is cut at the 48ths
     of the window and measured against the pace at each piece's middle, so
     the band steps down beside the dots. Gaps in the readings stay clear.
+  - A limit that runs out before its reset (see **Forecasts**) says so in red
+    under the reset line, "Runs out ~3:40 PM at the recent 18%/h", and the
+    plot projects it: 2px dots in the tight colour from the last reading down
+    to 0% at the run-out, ending in a 5px dot. `--history` gives each chart
+    its burst (`chartBurns`). The right-hand panel's charts do the same, and
+    its compact allowances add the red line under the reset time.
   - Hovering the plot shows "3:40 PM · 62% left · even pace 55%" for that
     48th of the window. Claude and Codex tooltips also show the local model
     and reasoning effort combinations logged in that time slice.
@@ -112,7 +121,7 @@ history across models.
   capacity will go unused:
   - 🟢 **Untapped** (`#2fbf71`): 20 or more points more allowance than time
     left, or nothing used yet (100% left), however early in the window: its
-    caption then says "Unused so far" in place of the spare. Also a Codex
+    caption then says "Unused so far" in place of the forecast. Also a Codex
     reset credit expiring within 3 days.
   - 🟡 **On pace** (`#d4a72c`): within 20 points either way.
   - 🔴 **Tight** (`#e5534b`): 10% or less left, or 20 or more points behind,
@@ -120,6 +129,22 @@ history across models.
   - A window with no reset time or unknown length goes by what's left: 70% or
     more is untapped, 25% or less is tight.
   The colours are fixed, not the theme's, so their meaning never changes.
+- **Forecasts.** Lights stay as above; the forecast only adds words.
+  - *At this pace*: the share used so far, spread over the time gone, carried
+    to the reset (`forecast()` in `pace.js`). The time gone counts as at least
+    a tenth of the window, so a little use in its first minutes doesn't
+    project to several times the allowance. Over 100% gives a run-out time.
+  - *Recent burst*: the bridge measures the latest readings of each limit in
+    `history.sqlite` (`burnRate()` in `src/history/burndown.ts`): from the
+    newest reading back to the latest one at least 20 minutes older, within
+    90 minutes, in the same window (resets within 3 hours of each other) and
+    after any rise of 3 points or more (a reset used). It needs 2 points of
+    use, speaks only when that rate empties the limit within 8 hours and
+    before its reset, and then comes before the average pace.
+  - Run-out times are rounded to 10 minutes in a window under a day, else to
+    the half hour. The readout's hover adds a run-out to each limit that has
+    one, the burndown charts draw it, and `/um` puts the forecast under each
+    limit, `!` marking a run-out.
 - **Clicking the readout** or **Cmd+U** opens the breakdown; doing it again,
   Esc, Close or a click outside closes it.
 - **Refresh** asks every provider now. It's greyed out while a read is running.
@@ -139,9 +164,11 @@ history across models.
   as `shared("usage-monitor.windows")` (`contract.js`) for other mods, such as
   Usage Queue: `{ version: 1, readAt, checkedAt, pools: [{ id, provider,
   account, plan, readAt, ttlMs, name?, models?, windows: [{ kind, label,
-  leftPct, resetsAt, lengthMs, light }], heldResets? }] }`. Pools are `claude`,
+  leftPct, resetsAt, lengthMs, light, burn? }], heldResets? }] }`. Pools are `claude`,
   `codex`, `antigravity/<group>` and the other providers' ids. Raw figures:
-  `light` is for display. A pool's `readAt` is null when its age is unknown
+  `light` is for display. `burn`, `{ perHour, runsOutAt }`, is there only while
+  the latest readings show a burst that empties the window within 8 hours and
+  before its reset. A pool's `readAt` is null when its age is unknown
   (carried over from an older report); treat it as stale. `checkedAt` is the
   last read, changed or not, so a consumer can tell whether anyone is publishing.
 - **Consumers.** A mod that needs current readings writes its id and the time

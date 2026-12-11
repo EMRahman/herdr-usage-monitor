@@ -7,7 +7,7 @@
 // activity under the pointer.
 import { div, svg } from "gpui-kit";
 import { h_flex, HoverCard, v_flex } from "gpui-base";
-import { MARGIN, RESET_COLOR, light, lightColor } from "./pace.js";
+import { MARGIN, RESET_COLOR, light, lightColor, outlook } from "./pace.js";
 import { quotaModelFilter, supportsPromptPreviews } from "./prompt-providers.js";
 import { duration, localTime, timed } from "./time.js";
 
@@ -150,7 +150,26 @@ function gapBand(t, b, x, y) {
   return boxes;
 }
 
-function plot(t, b, activity, id, now, selectPrompts) {
+// Where the allowance is heading when it runs out before the reset: dots in the tight colour from
+// the last reading down to 0% at the run-out, like the even pace's, and a dot where it lands.
+function projection(t, b, x, y, runsOutAt, now) {
+  const last = b.runs.at(-1);
+  if (!last || !(runsOutAt > now) || runsOutAt >= b.end) return [];
+  const from = Math.min(last[1], now);
+  const left = last[2];
+  const color = lightColor(t, "tight");
+  const steps = Math.max(4, Math.round(((x(runsOutAt) - x(from)) / 100) * PACE_DOTS * 1.5));
+  const marks = [];
+  for (let i = 1; i < steps; i += 1) {
+    const share = i / steps;
+    marks.push(div().absolute().size(2).rounded_full().bg(color)
+      .left(`${x(from + share * (runsOutAt - from))}%`).top(clamp(y(left * (1 - share)) - 1, 0, PLOT - 2)));
+  }
+  marks.push(div().absolute().size(5).rounded_full().bg(color).left(`${x(runsOutAt)}%`).ml(-2.5).top(PLOT - 5));
+  return marks;
+}
+
+function plot(t, b, activity, id, now, selectPrompts, runsOutAt = null) {
   const { x, y } = scale(b);
   const line = t.accent;
   const marks = [];
@@ -186,6 +205,7 @@ function plot(t, b, activity, id, now, selectPrompts) {
     marks.push(div().absolute().size(5).rounded_full().bg(line)
       .left(`${x(to)}%`).ml(-2.5).top(clamp(y(left), 1, PLOT - 1) - 2.5));
   }
+  marks.push(...projection(t, b, x, y, runsOutAt, now));
   marks.push(...hoverColumns(t, b, activity, id, now, selectPrompts));
   return div().relative().flex_1().min_w(0).h(PLOT).children(marks)
     .when(b.runs.length === 0, (el) => el.child(div().absolute().top(PLOT / 2 - 16).left(0).w_full()
@@ -202,6 +222,9 @@ export function burndownChart(t, b, activity, id, now, compact = false, selectPr
   const end = hasReset ? `Resets ${localTime(b.end)}` : unstarted ? localTime(b.end) : "Now";
   const caption = timed("Resets", b.reset) || "No window running: it starts with the next request";
   const summary = compact && lit.msLeft > 0 ? `Resets in ${duration(lit.msLeft)}` : caption;
+  // A run-out before the reset, at the recent burst (the bridge's, on the chart) or the average.
+  const ahead = outlook(lit, b.burn, b.length, (time) => localTime(time), now);
+  const warning = ahead?.warn ? ahead : null;
   return v_flex().gap(6).py(6)
     .child(h_flex().justify_between().gap(12)
       .child(h_flex().min_w(0).gap(6).items_center()
@@ -212,10 +235,12 @@ export function burndownChart(t, b, activity, id, now, compact = false, selectPr
     .child(div().text_size(11).text_color(t.muted)
       .when(compact, (el) => el.truncate().tooltip(caption))
       .child(compact && lit.level === "tight" ? `Tight · ${summary}` : summary))
+    .when(Boolean(warning), (el) => el.child(div().min_w(0).truncate().tooltip(warning.text).text_size(11)
+      .text_color(lightColor(t, "tight")).child(warning.text)))
     .child(h_flex().items_start()
       .child(v_flex().flex_none().w(GUTTER).h(PLOT).justify_between().text_size(10).text_color(t.muted)
         .children(["100%", "50%", "0%"].map((label) => div().mt(-6).child(label))))
-      .child(plot(t, b, activityForChart(b, activity), id, now, selectPrompts)))
+      .child(plot(t, b, activityForChart(b, activity), id, now, selectPrompts, warning?.at ?? null)))
     .child(h_flex().ml(GUTTER).justify_between().text_size(10).text_color(t.muted)
       .child(compact && !unstarted ? "Start" : startLabel)
       .child(compact && hasReset ? "Reset" : end));

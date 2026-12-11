@@ -19,6 +19,14 @@ const CACHE_DIR =
     ? join(process.env["XDG_CACHE_HOME"], "herdr-usage-monitor")
     : join(homedir(), ".cache", "herdr-usage-monitor"));
 
+/** A limit's recent burst, added by the bridge from the latest readings in the history (never
+ *  cached): the rate it's being used at (% an hour) and when it runs out at that rate, shown
+ *  only when that's within hours and before the reset. */
+export interface Burn {
+  perHour: number;
+  runsOutAt: number;
+}
+
 export interface CodexCreditItem {
   id: string;
   title: string;
@@ -31,7 +39,7 @@ export interface CodexCreditItem {
 export interface DetailedCodex {
   account: string;
   plan: string;
-  windows: Array<{ label: string; used_percent: number; resets_at: string | null }>;
+  windows: Array<{ label: string; used_percent: number; resets_at: string | null; burn?: Burn }>;
   resets: {
     available: number;
     items: CodexCreditItem[];
@@ -62,7 +70,7 @@ export interface ClaudeCredits {
 export interface DetailedClaude {
   account: string;
   plan: string;
-  windows: Array<{ label: string; used_percent: number; resets_at: string | null }>;
+  windows: Array<{ label: string; used_percent: number; resets_at: string | null; burn?: Burn }>;
   extra_usage?: {
     used: string;
     limit: string;
@@ -81,6 +89,7 @@ export interface AgyBucket {
   remaining_percent: number;
   resets_at: string | null;
   description?: string;
+  burn?: Burn;
 }
 
 export interface DetailedAgy {
@@ -97,7 +106,7 @@ export interface GenericProvider {
   id: string;
   account: string;
   plan: string | null;
-  windows: Array<{ kind: string; scope: string | null; used_percent: number; resets_at: string | null }>;
+  windows: Array<{ kind: string; scope: string | null; used_percent: number; resets_at: string | null; burn?: Burn }>;
   credits?: { label: string | null; balance: string | null; used_percent?: number | null } | null;
   resets?: { available: number; expires_at: string | null } | null;
   problem: string | null;

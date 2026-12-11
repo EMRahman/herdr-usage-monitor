@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { historyFile, openHistoryDatabase } from "./db.ts";
-import type { FullReport } from "../fetcher.ts";
+import type { Burn, FullReport } from "../fetcher.ts";
 import { DORMANT_POLL_INTERVAL_MS } from "../refresh-policy.ts";
 import { windowLength } from "../../herdr-app/mods/usage-monitor/pace.js";
 
@@ -48,6 +48,8 @@ export interface Burndown {
   left: number;
   reset: string | null;
   runs: Array<[number, number, number]>;
+  /** The limit's recent burst, added by the bridge's --history (chartBurns). */
+  burn?: Burn;
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -295,4 +297,108 @@ export function runs(readings: Array<[number, number]>, length: number, until: n
     else out.push([t, to, left]);
   });
   return out;
+}
+
+// A recent burst: the rate over the last readings of a limit, as Herdr Power Tools' Agent Usage
+// works it out. It speaks only when it empties the limit within BURN_HORIZON_MS and before its
+// reset, so a steady trickle never warns.
+/** Readings this recent count. */
+export const BURN_KEEP_MS = 90 * MINUTE;
+/** The rate is measured over at least this long, from the latest reading back. */
+const BURN_MIN_SPAN_MS = 20 * MINUTE;
+/** Points used in that time before it's a burst, not rounding. */
+const BURN_MIN_DROP = 2;
+const BURN_HORIZON_MS = 8 * HOUR;
+/** A rise this large between readings is a reset (a limit reset used, say): the burst starts after it. */
+const RESET_JUMP = 3;
+/** Readings whose resets are this close are of the same window: a provider's reset time drifts. */
+const RESET_JITTER_MS = 3 * HOUR;
+
+const sampleKey = (s: Pick<Sample, "p" | "a" | "g" | "w">) => [s.p, s.a ?? "", s.g ?? "", s.w].join("\u0000");
+
+/**
+ * One limit's burst from its readings, oldest first, or null. The base is the latest reading at
+ * least BURN_MIN_SPAN_MS before the newest one, and the use since then is measured against the
+ * most used reading (a reading a point or two back up is noise from another server).
+ */
+export function burnRate(readings: Array<{ t: number; left: number; reset: string | null }>, now = Date.now()): Burn | null {
+  const latest = readings.at(-1);
+  if (!latest) return null;
+  const reset = Date.parse(latest.reset ?? "");
+  const sameWindow = (r: { reset: string | null }) => {
+    const other = Date.parse(r.reset ?? "");
+    return !Number.isFinite(reset) || !Number.isFinite(other) || Math.abs(other - reset) <= RESET_JITTER_MS;
+  };
+  let recent = readings.filter((r) => r.t >= latest.t - BURN_KEEP_MS && r.t <= latest.t && sameWindow(r));
+  let from = 0;
+  for (let i = 1; i < recent.length; i++) if (recent[i]!.left - recent[i - 1]!.left >= RESET_JUMP) from = i;
+  recent = recent.slice(from);
+  const current = Math.min(...recent.map((r) => r.left));
+  if (!(current > 0)) return null;
+  let base: (typeof recent)[number] | null = null;
+  for (const r of recent) if (latest.t - r.t >= BURN_MIN_SPAN_MS) base = r;
+  if (!base || base.left - current < BURN_MIN_DROP) return null;
+  const perHour = (base.left - current) / ((latest.t - base.t) / HOUR);
+  const msLeft = (current / perHour) * HOUR;
+  if (msLeft > BURN_HORIZON_MS) return null;
+  const runsOutAt = Math.round(latest.t + msLeft);
+  if (runsOutAt <= now || (Number.isFinite(reset) && runsOutAt >= reset)) return null;
+  return { perHour: round(perHour), runsOutAt };
+}
+
+/** Every limit's burst in the history's entries, by limit and account. */
+export function burnRates(entries: Entry[], now = Date.now()): Map<string, Burn> {
+  const series = new Map<string, Array<{ t: number; left: number; reset: string | null }>>();
+  for (const entry of entries) {
+    if (entry.t < now - BURN_KEEP_MS - DORMANT_GAP_MS) continue;
+    for (const s of entry.s) {
+      const key = sampleKey(s);
+      if (!series.has(key)) series.set(key, []);
+      series.get(key)!.push({ t: entry.t, left: s.left, reset: s.reset });
+    }
+  }
+  const rates = new Map<string, Burn>();
+  for (const [key, readings] of series) {
+    const burn = burnRate(readings.sort((a, b) => a.t - b.t), now);
+    if (burn) rates.set(key, burn);
+  }
+  return rates;
+}
+
+/** Each chart with its limit's burst, from the history's recent entries, as `burn`. */
+export function chartBurns(charts: Burndown[], entries: Entry[], now = Date.now()): Burndown[] {
+  const rates = burnRates(entries, now);
+  if (!rates.size) return charts;
+  return charts.map((chart) => {
+    const burn = rates.get(sampleKey({ p: chart.provider, a: chart.account, g: chart.group, w: chart.label }));
+    return burn ? { ...chart, burn } : chart;
+  });
+}
+
+/** The report with each limit's burst (from the history's recent entries) on its window, as
+ *  `burn`. Limits are matched as samplesFrom records them. The report itself is left as it is. */
+export function withBurns<T extends FullReport | null | undefined>(report: T, entries: Entry[], now = Date.now()): T {
+  if (!report) return report;
+  const rates = burnRates(entries, now);
+  if (!rates.size) return report;
+  const find = (p: string, account: string | undefined, g: string | null | undefined, w: string) =>
+    rates.get(sampleKey({ p, a: accountId(account), ...(g ? { g } : {}), w }));
+  const put = <W extends object>(w: W, burn: Burn | undefined): W => (burn ? { ...w, burn } : w);
+  const next: FullReport = { ...report };
+  for (const id of ["claude", "codex"] as const) {
+    const provider = report[id];
+    if (provider?.windows) {
+      next[id] = { ...provider, windows: provider.windows.map((w) => put(w, find(id, provider.account, null, w.label))) } as never;
+    }
+  }
+  const agy = report.antigravity;
+  if (agy?.groups) {
+    next.antigravity = { ...agy, groups: agy.groups.map((group) => ({
+      ...group, buckets: (group.buckets ?? []).map((b) => put(b, find("antigravity", agy.account, group.name, b.label))),
+    })) };
+  }
+  next.others = (report.others ?? []).map((p) => ({
+    ...p, windows: (p.windows ?? []).map((w) => put(w, find(p.id, p.account, w.scope, w.kind))),
+  }));
+  return next as T;
 }

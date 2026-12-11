@@ -77,6 +77,8 @@ Every limit resets on a clock. If you used it evenly, the share left would match
 
 Everything green is listed in the **Untapped allowance** panel at the top, soonest reset first. A white tick on each bar marks where an even pace would be.
 
+Each limit also says where it's heading. If you keep using it at your average rate so far, it either runs out before the reset ("Runs out ~4:30 PM at this pace") or some of it goes unused ("≈60% unused at this pace"). A recent burst warns sooner. When the last 20 minutes or more of readings would empty a limit within 8 hours and before it resets, the caption gives that rate and time instead: "Runs out ~3:40 PM at the recent 18%/h". Hover an agent in the readout to see run-out times there too.
+
 Below that, **Resets you hold** lists every Claude limit reset (use it with `/limit-reset`) and Codex reset credit, however far off its expiry. A reset refills whole limits, so an unused one is a lot of allowance on the table. Resets worth using soon are listed first, with the reason in blue. A reset is worth using soon when:
 
 - one of that provider's limits is tight,

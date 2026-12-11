@@ -52,6 +52,17 @@ describe("text report", () => {
     for (const line of out.split("\n")) expect(line.length).toBeLessThanOrEqual(40);
   });
 
+  test("says when a limit runs out, at a recent burst or its average pace", () => {
+    const burning = { ...REPORT, claude: { ...REPORT.claude, windows: [
+      { ...REPORT.claude.windows[0], burn: { perHour: 18, runsOutAt: now + 2 * HOUR } },
+      REPORT.claude.windows[1],
+    ] } };
+    const out = textReport({ report: burning, now, width: 60, graph: false });
+    expect(out).toMatch(/! runs out ~.* at the recent 18%\/h/);
+    // Claude's weekly: 79% gone in four days of seven runs out before the reset.
+    expect(out).toMatch(/! runs out ~.* at this pace/);
+  });
+
   test("keeps one provider", () => {
     const out = textReport({ report: REPORT, now, provider: "codex", graph: false });
     expect(out).toContain("Codex");

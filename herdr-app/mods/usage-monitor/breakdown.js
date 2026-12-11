@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { LIGHT_LABEL, RESET_COLOR, WINDOW_NAMES, adviseUntapped, creditLight, heldResets, light, lightColor,
-  providerSuggestion, resetNote, windowLength } from "./pace.js";
+  outlook, providerSuggestion, resetNote, windowLength } from "./pace.js";
 import { burndownCards } from "./burndown.js";
 import { historicalView } from "./historical.js";
 import { PROMPT_PROVIDERS } from "./prompt-providers.js";
@@ -23,12 +23,10 @@ export function resetIcon(t, dim = false, size = 10) {
   return svg("mods/usage-monitor/reset.svg").size(size).flex_none().text_color(dim ? t.muted : RESET_COLOR);
 }
 
+// Where a window is heading: when it runs out at its recent or average rate, or how much of it
+// would go unused. lit carries the window's burn and length (see lit() below).
 function paceNote(lit) {
-  if (lit.unused) return "Unused so far";
-  if (!Number.isFinite(lit.spare)) return "";
-  const points = Math.round(Math.abs(lit.spare));
-  return lit.level === "untapped" ? `≈${points}% spare at this pace`
-    : lit.level === "tight" ? `≈${points}% short at this pace` : "";
+  return outlook(lit, lit.burn, lit.length, (t) => localTime(t)) ?? { text: "", warn: false };
 }
 
 // One allowance: its light, % left, a bar, and a tick where an even pace would be. Without a
@@ -38,7 +36,12 @@ function metric(t, label, percent, caption, lit = { level: null }, amount = "", 
   const value = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : null;
   const reset = lit.level === "reset";
   const color = reset ? (lit.urgent ? RESET_COLOR : t.foreground) : lit.level ? lightColor(t, lit.level) : t.muted;
-  const note = compact ? (lit.level === "tight" ? LIGHT_LABEL.tight : "") : paceNote(lit);
+  // Compact (the right-hand panel), a run-out gets a line of its own under the caption; other
+  // forecasts are left out for room.
+  const ahead = paceNote(lit);
+  const warning = compact && ahead.warn ? ahead.text : "";
+  const note = compact ? (lit.level === "tight" ? LIGHT_LABEL.tight : "") : ahead.text;
+  const noteColor = ahead.warn && !compact ? lightColor(t, "tight") : color;
   const figure = value !== null ? `${value}% left` : amount;
   return v_flex().gap(compact ? 2 : 5).py(compact ? 3 : 5).child(h_flex().justify_between().gap(12)
     .child(h_flex().min_w(0).gap(6).items_center()
@@ -54,7 +57,9 @@ function metric(t, label, percent, caption, lit = { level: null }, amount = "", 
     .when(Boolean(caption || note), (el) => el.child(h_flex().gap(6).text_size(11)
       .when(!compact || Boolean(caption), (row) => row.child(div().min_w(0).text_color(t.muted)
         .when(compact, (el) => el.truncate().tooltip(caption)).child(caption || "")))
-      .when(Boolean(note), (row) => row.child(div().flex_none().text_color(color).child(note)))));
+      .when(Boolean(note), (row) => row.child(div().flex_none().text_color(noteColor).child(note)))))
+    .when(Boolean(warning), (el) => el.child(div().min_w(0).truncate().tooltip(warning).text_size(11)
+      .text_color(lightColor(t, "tight")).child(warning)));
 }
 
 // A card and its rough height in rows, used to balance the columns.
@@ -87,10 +92,11 @@ function columns(cards, width) {
 // An Antigravity limit with no reset hasn't started its window yet.
 const NOT_STARTED = "No window running: it starts with the next request";
 
-// Lights a window and notes it for the summary when it's untapped.
-function lit(spares, provider, label, remainingPercent, resetsAt, length, group = null) {
-  const result = light({ remaining: remainingPercent, resetsAt, length });
-  if (result.level === "untapped") spares.push({ provider, label, group, length, remaining: remainingPercent, ...result });
+// Lights a window and notes it for the summary when it's untapped. The result keeps the window's
+// length and recent burn (the bridge's, from the latest readings) for its caption.
+function lit(spares, provider, label, remainingPercent, resetsAt, length, group = null, burn = null) {
+  const result = { ...light({ remaining: remainingPercent, resetsAt, length }), length, burn };
+  if (result.level === "untapped") spares.push({ provider, label, group, remaining: remainingPercent, ...result });
   return result;
 }
 
@@ -98,7 +104,7 @@ function windows(row, spares, name, provider) {
   return (provider.windows ?? []).map((entry) => {
     const left = remaining(entry.used_percent);
     return row(entry.label, left, timed("Resets", entry.resets_at),
-      lit(spares, name, entry.label, left, entry.resets_at, windowLength(entry.label)));
+      lit(spares, name, entry.label, left, entry.resets_at, windowLength(entry.label), null, entry.burn));
   });
 }
 
@@ -189,7 +195,7 @@ function providerCards(t, report, spares, compact = false) {
         entry.label, entry.remaining_percent,
         [timed("Resets", entry.resets_at) || NOT_STARTED, entry.description].filter(Boolean).join(" · "),
         lit(spares, "Antigravity", `${group.name} · ${entry.label}`, entry.remaining_percent,
-          entry.resets_at, windowLength(entry.label), group.name),
+          entry.resets_at, windowLength(entry.label), group.name, entry.burn),
       ))));
     const weight = (antigravity.groups ?? [])
       .reduce((sum, group) => sum + 1.5 + (group.buckets ?? []).length * 1.5, 0);
@@ -201,7 +207,7 @@ function providerCards(t, report, spares, compact = false) {
       const label = [WINDOW_NAMES[entry.kind] ?? entry.kind, entry.scope].filter(Boolean).join(" · ");
       const left = remaining(entry.used_percent);
       return row(label, left, timed("Resets", entry.resets_at),
-        lit(spares, name, label, left, entry.resets_at, windowLength(entry.kind)));
+        lit(spares, name, label, left, entry.resets_at, windowLength(entry.kind), null, entry.burn));
     });
     if (provider.credits) {
       const credits = provider.credits;
@@ -262,6 +268,13 @@ function heldSection(t, held) {
       .when(entry.usable && Boolean(entry.command), (el) => el.child(command(t, entry.command)))));
 }
 
+// "≈50% unused at this pace": how much of an untapped window resets unused if use goes on at
+// its average rate so far.
+function unusedAtPace(row) {
+  const unused = Number.isFinite(row.projected) ? Math.round(100 - row.projected) : null;
+  return unused > 0 ? `≈${unused}% unused at this pace` : "";
+}
+
 // What would otherwise reset unused, soonest first, then the resets you hold.
 function untapped(t, spares, held, report) {
   const rows = adviseUntapped(spares, report);
@@ -291,7 +304,7 @@ function untapped(t, spares, held, report) {
               ? `Stay steady on weekly (${Math.round(row.weeklyRemaining)}% left · resets in ${duration(row.weeklyMsLeft)})`
               : row.credit
                 ? `expires in ${duration(row.msLeft)}`
-                : [`${row.remaining}% left`, row.unused ? "unused so far" : Number.isFinite(row.spare) ? `≈${Math.round(row.spare)}% spare` : "",
+                : [`${row.remaining}% left`, row.unused ? "unused so far" : unusedAtPace(row),
                   Number.isFinite(row.msLeft) && row.msLeft > 0 ? `resets in ${duration(row.msLeft)}` : ""]
                   .filter(Boolean).join(" · ")))))
     .when(held.length > 0, (el) => el.child(heldSection(t, held)));

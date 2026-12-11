@@ -3378,16 +3378,60 @@ function light({ remaining, resetsAt, length, now = Date.now() }) {
   const reset = Date.parse(resetsAt ?? "");
   const msLeft = Number.isFinite(reset) ? reset - now : null;
   if (remaining <= 10)
-    return { level: "tight", msLeft };
+    return { level: "tight", msLeft, ...forecast({ remaining, resetsAt, length, now }) };
   if (msLeft === null || msLeft <= 0 || !length) {
     return { level: remaining >= 70 ? "untapped" : remaining <= 25 ? "tight" : "pace", msLeft };
   }
   const timeLeft = Math.min(100, msLeft / length * 100);
   const spare = remaining - timeLeft;
+  const ahead = forecast({ remaining, resetsAt, length, now });
   if (remaining >= 100 && spare < MARGIN)
-    return { level: "untapped", msLeft, timeLeft, spare, unused: true };
+    return { level: "untapped", msLeft, timeLeft, spare, unused: true, ...ahead };
   const level = spare >= MARGIN ? "untapped" : spare <= -MARGIN ? "tight" : "pace";
-  return { level, msLeft, timeLeft, spare };
+  return { level, msLeft, timeLeft, spare, ...ahead };
+}
+function forecast({ remaining, resetsAt, length, now = Date.now() }) {
+  const reset = Date.parse(resetsAt ?? "");
+  if (!Number.isFinite(remaining) || !Number.isFinite(reset) || reset <= now || !(length > 0))
+    return {};
+  const used = Math.max(0, 100 - remaining);
+  if (used >= 100)
+    return {};
+  const start = reset - length;
+  const elapsed = Math.min(length, Math.max(now - start, length / 10));
+  const projected = used * length / elapsed;
+  const runsOut = used > 0 && projected > 100 ? now + (100 - used) * elapsed / used : null;
+  return { projected, runsOutAt: runsOut !== null && runsOut < reset ? Math.round(runsOut) : null };
+}
+var MINUTE = 60000;
+function roundRunOut(ms, length) {
+  const step = (length && length < DAY ? 10 : 30) * MINUTE;
+  return Math.round(ms / step) * step;
+}
+function formatRate(perHour) {
+  return String(perHour >= 10 ? Math.round(perHour) : Math.round(perHour * 10) / 10);
+}
+function outlook(lit, burn, length, when, now = Date.now()) {
+  if (burn && Number.isFinite(burn.runsOutAt) && burn.runsOutAt > now) {
+    return {
+      text: `Runs out ~${when(roundRunOut(burn.runsOutAt, length))} at the recent ${formatRate(burn.perHour)}%/h`,
+      warn: true,
+      at: burn.runsOutAt
+    };
+  }
+  if (Number.isFinite(lit?.runsOutAt)) {
+    return { text: `Runs out ~${when(roundRunOut(lit.runsOutAt, length))} at this pace`, warn: true, at: lit.runsOutAt };
+  }
+  if (lit?.unused)
+    return { text: "Unused so far", warn: false };
+  if (!Number.isFinite(lit?.projected))
+    return null;
+  const unused = Math.round(100 - lit.projected);
+  if (lit.level === "untapped" && unused > 0)
+    return { text: `\u2248${unused}% unused at this pace`, warn: false };
+  if (lit.level === "tight")
+    return { text: "Lasts until the reset at this pace", warn: false };
+  return null;
 }
 var LIGHT_LABEL = { untapped: "Untapped", pace: "On pace", tight: "Tight" };
 var WINDOW_NAMES = { session: "Session", day: "Daily", week: "Weekly", month: "Monthly" };
@@ -3709,11 +3753,11 @@ function resetNote(entry) {
 }
 
 // src/history/burndown.ts
-var MINUTE = 60000;
-var HOUR2 = 60 * MINUTE;
+var MINUTE2 = 60000;
+var HOUR2 = 60 * MINUTE2;
 var DAY2 = 24 * HOUR2;
 var WEEK2 = 7 * DAY2;
-var DORMANT_GAP_MS = DORMANT_POLL_INTERVAL_MS + 15 * MINUTE;
+var DORMANT_GAP_MS = DORMANT_POLL_INTERVAL_MS + 15 * MINUTE2;
 var BUCKETS = 180;
 var round = (value) => Math.round(value * 10) / 10;
 function accountId(account) {
@@ -3843,7 +3887,7 @@ function readHistory(file = historyFile(), since = 0) {
 }
 var windowOf = (s) => s.p === "antigravity" ? windowLength(s.w) ?? s.w : s.w;
 var limitOf = (s) => `${s.p}\x00${s.g ?? ""}\x00${windowOf(s)}`;
-var ROLLING = MINUTE;
+var ROLLING = MINUTE2;
 var CHARTED = new Set([5 * HOUR2, WEEK2]);
 function readBurndowns(file = historyFile(), now = Date.now()) {
   return burndowns(readHistory(file, now - WEEK2 - DAY2), now);
@@ -3937,6 +3981,103 @@ function runs(readings, length, until) {
   });
   return out;
 }
+var BURN_KEEP_MS = 90 * MINUTE2;
+var BURN_MIN_SPAN_MS = 20 * MINUTE2;
+var BURN_MIN_DROP = 2;
+var BURN_HORIZON_MS = 8 * HOUR2;
+var RESET_JUMP = 3;
+var RESET_JITTER_MS = 3 * HOUR2;
+var sampleKey = (s) => [s.p, s.a ?? "", s.g ?? "", s.w].join("\x00");
+function burnRate(readings, now = Date.now()) {
+  const latest = readings.at(-1);
+  if (!latest)
+    return null;
+  const reset = Date.parse(latest.reset ?? "");
+  const sameWindow = (r) => {
+    const other = Date.parse(r.reset ?? "");
+    return !Number.isFinite(reset) || !Number.isFinite(other) || Math.abs(other - reset) <= RESET_JITTER_MS;
+  };
+  let recent = readings.filter((r) => r.t >= latest.t - BURN_KEEP_MS && r.t <= latest.t && sameWindow(r));
+  let from = 0;
+  for (let i = 1;i < recent.length; i++)
+    if (recent[i].left - recent[i - 1].left >= RESET_JUMP)
+      from = i;
+  recent = recent.slice(from);
+  const current = Math.min(...recent.map((r) => r.left));
+  if (!(current > 0))
+    return null;
+  let base = null;
+  for (const r of recent)
+    if (latest.t - r.t >= BURN_MIN_SPAN_MS)
+      base = r;
+  if (!base || base.left - current < BURN_MIN_DROP)
+    return null;
+  const perHour = (base.left - current) / ((latest.t - base.t) / HOUR2);
+  const msLeft = current / perHour * HOUR2;
+  if (msLeft > BURN_HORIZON_MS)
+    return null;
+  const runsOutAt = Math.round(latest.t + msLeft);
+  if (runsOutAt <= now || Number.isFinite(reset) && runsOutAt >= reset)
+    return null;
+  return { perHour: round(perHour), runsOutAt };
+}
+function burnRates(entries, now = Date.now()) {
+  const series = new Map;
+  for (const entry of entries) {
+    if (entry.t < now - BURN_KEEP_MS - DORMANT_GAP_MS)
+      continue;
+    for (const s of entry.s) {
+      const key = sampleKey(s);
+      if (!series.has(key))
+        series.set(key, []);
+      series.get(key).push({ t: entry.t, left: s.left, reset: s.reset });
+    }
+  }
+  const rates = new Map;
+  for (const [key, readings] of series) {
+    const burn = burnRate(readings.sort((a, b) => a.t - b.t), now);
+    if (burn)
+      rates.set(key, burn);
+  }
+  return rates;
+}
+function chartBurns(charts, entries, now = Date.now()) {
+  const rates = burnRates(entries, now);
+  if (!rates.size)
+    return charts;
+  return charts.map((chart) => {
+    const burn = rates.get(sampleKey({ p: chart.provider, a: chart.account, g: chart.group, w: chart.label }));
+    return burn ? { ...chart, burn } : chart;
+  });
+}
+function withBurns(report, entries, now = Date.now()) {
+  if (!report)
+    return report;
+  const rates = burnRates(entries, now);
+  if (!rates.size)
+    return report;
+  const find = (p, account, g, w) => rates.get(sampleKey({ p, a: accountId(account), ...g ? { g } : {}, w }));
+  const put = (w, burn) => burn ? { ...w, burn } : w;
+  const next = { ...report };
+  for (const id of ["claude", "codex"]) {
+    const provider = report[id];
+    if (provider?.windows) {
+      next[id] = { ...provider, windows: provider.windows.map((w) => put(w, find(id, provider.account, null, w.label))) };
+    }
+  }
+  const agy = report.antigravity;
+  if (agy?.groups) {
+    next.antigravity = { ...agy, groups: agy.groups.map((group) => ({
+      ...group,
+      buckets: (group.buckets ?? []).map((b) => put(b, find("antigravity", agy.account, group.name, b.label)))
+    })) };
+  }
+  next.others = (report.others ?? []).map((p) => ({
+    ...p,
+    windows: (p.windows ?? []).map((w) => put(w, find(p.id, p.account, w.scope, w.kind)))
+  }));
+  return next;
+}
 
 // src/usage-summary.ts
 var SHORT_NAMES = {
@@ -4013,7 +4154,8 @@ function windowKind(text) {
 var finite = (value) => Number.isFinite(value) ? value : null;
 var isPct = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
 var slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-function contractWindow(label, leftPct, resetsAt, kindText, now) {
+var validBurn = (burn) => Number.isFinite(burn?.perHour) && Number.isFinite(burn?.runsOutAt) ? { perHour: burn.perHour, runsOutAt: burn.runsOutAt } : null;
+function contractWindow(label, leftPct, resetsAt, kindText, now, burn = null) {
   const left = Math.max(0, Math.min(100, Number(leftPct)));
   const reset = Date.parse(resetsAt ?? "");
   const lengthMs = windowLength(kindText);
@@ -4023,10 +4165,11 @@ function contractWindow(label, leftPct, resetsAt, kindText, now) {
     leftPct: left,
     resetsAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
     lengthMs,
-    light: LIGHTS[light({ remaining: left, resetsAt, length: lengthMs, now }).level] ?? null
+    light: LIGHTS[light({ remaining: left, resetsAt, length: lengthMs, now }).level] ?? null,
+    ...validBurn(burn) ? { burn: validBurn(burn) } : {}
   };
 }
-var usedWindows = (list, now) => (list ?? []).filter((w) => isPct(w?.used_percent)).map((w) => contractWindow(w.label, 100 - Number(w.used_percent), w.resets_at, w.label, now));
+var usedWindows = (list, now) => (list ?? []).filter((w) => isPct(w?.used_percent)).map((w) => contractWindow(w.label, 100 - Number(w.used_percent), w.resets_at, w.label, now, w.burn));
 function claudeResets(claude) {
   return (claude.limit_resets ?? []).map((reset, i) => ({
     id: String(reset.id ?? `reset-${i + 1}`),
@@ -4085,7 +4228,7 @@ function windowsContract(report, now = Date.now(), checkedAt = now) {
         ...common("antigravity", { account: agy.account, plan: agy.tier }),
         name: group.name,
         models: String(group.models ?? "").split(",").map((m) => m.trim()).filter(Boolean),
-        windows: (group.buckets ?? []).filter((b) => isPct(b?.remaining_percent)).map((b) => contractWindow(b.label, Number(b.remaining_percent), b.resets_at, b.label, now))
+        windows: (group.buckets ?? []).filter((b) => isPct(b?.remaining_percent)).map((b) => contractWindow(b.label, Number(b.remaining_percent), b.resets_at, b.label, now, b.burn))
       });
     }
     for (const p of report.others ?? []) {
@@ -4094,7 +4237,7 @@ function windowsContract(report, now = Date.now(), checkedAt = now) {
       pools.push({
         id: p.id,
         ...common(p.id, p),
-        windows: p.windows.filter((w) => isPct(w?.used_percent)).map((w) => contractWindow([w.kind, w.scope].filter(Boolean).join(" \xB7 "), 100 - Number(w.used_percent), w.resets_at, w.kind, now)),
+        windows: p.windows.filter((w) => isPct(w?.used_percent)).map((w) => contractWindow([w.kind, w.scope].filter(Boolean).join(" \xB7 "), 100 - Number(w.used_percent), w.resets_at, w.kind, now, w.burn)),
         heldResets: p.resets?.available > 0 ? [{ id: "credits", label: "Reset credits", count: p.resets.available, expiresAt: p.resets.expires_at ?? null, usableNow: true }] : []
       });
     }
@@ -4176,6 +4319,12 @@ function windowLines(w, width, now) {
   const reset = resetText(w.resetsAt, now);
   if (reset)
     lines.push(...wrap(reset, width - 4, "    ").map((l, i) => i ? l : `    ${l}`));
+  const lit = light({ remaining: w.leftPct, resetsAt: w.resetsAt, length: w.lengthMs, now });
+  const ahead = outlook(lit, w.burn, w.lengthMs, (t) => localTime(t, false, new Date(now)), now);
+  if (ahead) {
+    const text = `${ahead.warn ? "! " : ""}${ahead.text.charAt(0).toLowerCase()}${ahead.text.slice(1)}`;
+    lines.push(...wrap(text, width - 4, "    ").map((l, i) => i ? l : `    ${l}`));
+  }
   return lines;
 }
 function suggestionLines(report, provider, group, width) {
@@ -4335,7 +4484,7 @@ if (mode === "--prompts") {
 if (mode === "--history") {
   const cached = await getCachedReport(DAY_MS, { allowPartial: true });
   const now = Date.now();
-  const burndowns = labelAccounts(readBurndowns(undefined, now), accountNames(cached));
+  const burndowns = chartBurns(labelAccounts(readBurndowns(undefined, now), accountNames(cached)), readHistory(undefined, now - 2 * BURN_KEEP_MS), now);
   const activeAccounts = Object.fromEntries([
     ["claude", accountId(cached?.claude?.account)],
     ["codex", accountId(cached?.codex?.account)],
@@ -4399,6 +4548,12 @@ try {
     recordReport(report);
 } catch (error) {
   console.warn("Couldn't record allowance history:", error instanceof Error ? error.message : error);
+}
+try {
+  const at = Date.now();
+  report = withBurns(report, readHistory(undefined, at - 2 * BURN_KEEP_MS), at);
+} catch (error) {
+  console.warn("Couldn't read recent allowance readings:", error instanceof Error ? error.message : error);
 }
 if (text2) {
   const now = Date.now();

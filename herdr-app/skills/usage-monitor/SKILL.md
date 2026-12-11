@@ -37,12 +37,15 @@ stale, and the graphs come from the history kept on this machine. It needs no He
 Show the output **verbatim inside a fenced code block** (```text), so the bars and graphs keep
 their alignment. Don't reformat it into a table or re-wrap lines. After the block, add at most
 one or two short sentences, only if something needs attention: a limit marked `tight`, a reset
-worth using soon, or an `untapped` allowance about to reset unused.
+worth using soon, a `! runs out` warning, or an `untapped` allowance about to reset unused.
 
 Reading it:
 
 - `[####------]  40%`: share of the limit left. `untapped` means more left than time left (some
   will reset unused at this pace), `on pace` within 20 points, `tight` means it runs out first.
+- Under a limit, `! runs out ~3:40 PM ...` warns that it runs out before its reset, at the recent
+  rate (`at the recent 18%/h`) or its average so far (`at this pace`). `≈60% unused at this pace`
+  is how much of an untapped limit would reset unused.
 - `↻` lines are limit resets the user holds (Claude: run `/limit-reset`), with why to use one soon.
 - `>` lines are Usage Monitor's suggestion for that provider.
 - In a graph, `#` is the % left over the window so far, `.` is an even pace from 100% to 0% at
