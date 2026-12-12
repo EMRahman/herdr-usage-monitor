@@ -17,6 +17,8 @@ export interface SummaryPart {
   name: string;
   remaining: number | null;
   note?: string;
+  /** The model group a row covers, where a provider reports several (Antigravity). */
+  group?: string;
 }
 
 export function summaryParts(report: FullReport): SummaryPart[] {
@@ -38,18 +40,22 @@ export function summaryParts(report: FullReport): SummaryPart[] {
     }
   }
 
-  // AGY highest 5h
+  // AGY: one row per model group (e.g. Gemini, Claude & GPT), each at its fullest 5h bucket
   if (report.antigravity) {
-    const fiveHourValues: number[] = [];
+    const rows: Array<{ group: string; remaining: number }> = [];
     for (const g of report.antigravity.groups || []) {
-      for (const b of g.buckets || []) {
-        if (b.label.includes("5h") || b.label.includes("Five Hour")) {
-          fiveHourValues.push(b.remaining_percent);
-        }
-      }
+      const values = (g.buckets || [])
+        .filter((b) => b.label.includes("5h") || b.label.includes("Five Hour"))
+        .map((b) => b.remaining_percent);
+      if (values.length > 0) rows.push({ group: g.name, remaining: Math.max(...values) });
     }
-    if (fiveHourValues.length > 0) {
-      parts.push({ id: "antigravity", name: "AGY", remaining: Math.max(...fiveHourValues) });
+    for (const row of rows) {
+      parts.push({
+        id: "antigravity",
+        name: rows.length > 1 ? `AGY ${row.group}` : "AGY",
+        remaining: row.remaining,
+        ...(rows.length > 1 ? { group: row.group } : {}),
+      });
     }
   }
 

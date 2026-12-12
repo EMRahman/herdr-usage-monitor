@@ -675,7 +675,7 @@ export default class UsageMonitor extends View {
       // One row per provider: its logo, a bar filled to its 5h % left in its light's colour with
       // a tick where an even pace would be, then the figure and any held resets.
       .when(!collapsed && parts.length > 0, (el) => el.child(v_flex().pb(BOTTOM_PX).px(8).when(hasButton, (el) => el.px(4))
-        .children(parts.map((part) => sessionRow(t, part, sessionLight(snapshot?.report, part.id, part.remaining),
+        .children(parts.map((part) => sessionRow(t, part, sessionLight(snapshot?.report, part.id, part.remaining, Date.now(), part.group),
           counts[part.id], providerDetail(snapshot?.report, part.id, PROVIDER_NAMES[part.id] ?? part.name))))));
 
     // The block is sized to its rows: the readout grows a row per provider, back to one folded.
@@ -709,8 +709,8 @@ const RESET_SLOT_PX = 22;
 // expired, say) takes the bar's place.
 function sessionRow(t, part, lit, resets, detail) {
   const value = Number.isFinite(part.remaining) ? Math.max(0, Math.min(100, part.remaining)) : null;
-  return h_flex().id(`usage-${part.id}`).h(ROW_PX).gap(7).items_center().text_size(12).tooltip(detail)
-    .child(logo(part))
+  return h_flex().id(`usage-${part.id}${part.group ? `-${part.group}` : ""}`).h(ROW_PX).gap(7).items_center().text_size(12).tooltip(detail)
+    .child(logo(t, part))
     .child(value === null
       ? div().flex_1().min_w(0).truncate().text_color(t.muted).child(part.note ?? "")
       : div().relative().flex_1().min_w(0).h(4).rounded(2).bg(t.raised)
@@ -746,10 +746,21 @@ const LOGOS = {
   copilot: ["icons/copilot.svg", true], grok: ["icons/grok.svg", true], opencode: ["icons/opencode.svg", true],
 };
 
-function logo(part) {
-  const [path, tint] = LOGOS[part.id] ?? [];
-  if (!path) return div().child(part.name);
+function icon([path, tint]) {
   return tint ? svg(path).size(13).flex_none() : image(path).w(13).h(13).flex_none();
+}
+
+// The row's mark: Antigravity's icon, and for the Claude & GPT pool the icons of the models in
+// brackets after it, as AGY (Claude/GPT). Codex's icon is OpenAI's mark.
+function logo(t, part) {
+  const [path] = LOGOS[part.id] ?? [];
+  if (!path) return div().child(part.name);
+  if (part.id === "antigravity" && part.group && /claude|gpt/i.test(part.group)) {
+    const dim = (text) => div().flex_none().text_color(t.muted).child(text);
+    return h_flex().flex_none().gap(2).items_center().child(icon(LOGOS.antigravity))
+      .child(dim("(")).child(icon(LOGOS.claude)).child(dim("/")).child(icon(LOGOS.codex)).child(dim(")"));
+  }
+  return icon(LOGOS[part.id]);
 }
 
 // The reset mark after a provider's figure, with a count when it holds more than one. Whether one
