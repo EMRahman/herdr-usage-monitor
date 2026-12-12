@@ -111,8 +111,14 @@ function burndownSection(t, state) {
   const windows = panelWindows(history, provider);
   const activity = (history.modelUsage ?? []).filter((event) => event.provider === provider);
   const fallbackLabels = ["5-hour", "Weekly"];
+  const multiGroup = provider === "antigravity" && new Set(windows.map((chart) => chart?.group)).size > 1;
+  let lastGroup;
   for (const [index, chart] of windows.entries()) {
-    const label = fallbackLabels[index] ?? "Burndown";
+    const label = fallbackLabels[index % 2] ?? "Burndown";
+    if (multiGroup && chart?.group && chart.group !== lastGroup) {
+      lastGroup = chart.group;
+      content.child(div().truncate().px(2).pt(index ? 6 : 0).font_semibold().text_color(t.accent).child(`[ ${chart.group} ]`));
+    }
     content.child(v_flex().min_w(0).px(8).py(4).rounded(6).border_1().border_color(t.border).bg(t.surface)
       .child(chart ? burndownChart(t, chart, activity, `usage-panel-${provider}-${index}`, now, true)
         : div().py(8).child(muted(`${label} burndown unavailable`))));

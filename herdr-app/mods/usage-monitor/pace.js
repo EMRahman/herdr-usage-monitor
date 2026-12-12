@@ -114,19 +114,20 @@ export function outlook(lit, burn, length, when, now = Date.now()) {
  * or Antigravity's fullest 5h bucket, or another provider's session window), for its bar and
  * pace tick. `remaining` is the figure shown. { level: null } when the report has no such window.
  */
-export function sessionLight(report, id, remaining, now = Date.now()) {
-  const pick = sessionWindow(report, id);
+export function sessionLight(report, id, remaining, now = Date.now(), group) {
+  const pick = sessionWindow(report, id, group);
   return pick ? light({ remaining, resetsAt: pick.resetsAt, length: pick.length, now }) : { level: null };
 }
 
-function sessionWindow(report, id) {
+function sessionWindow(report, id, group) {
   if (id === "claude" || id === "codex") {
     const windows = report?.[id]?.windows ?? [];
     const w = windows.find((entry) => entry.label.includes("5h")) ?? windows[0];
     return w && { resetsAt: w.resets_at, length: windowLength(w.label) };
   }
   if (id === "antigravity") {
-    const buckets = (report?.antigravity?.groups ?? []).flatMap((group) => group.buckets ?? [])
+    const buckets = (report?.antigravity?.groups ?? []).filter((g) => !group || g.name === group)
+      .flatMap((g) => g.buckets ?? [])
       .filter((bucket) => /5h|Five Hour/.test(bucket.label));
     const fullest = buckets.sort((a, b) => b.remaining_percent - a.remaining_percent)[0];
     return fullest && { resetsAt: fullest.resets_at, length: 5 * HOUR };
