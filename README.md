@@ -8,11 +8,11 @@ Claude Code · Codex · Antigravity · Cursor · GitHub Copilot · Grok · OpenC
 [![Herdr mod](https://img.shields.io/badge/Herdr-mod-2fbf71)](https://herdr.dev/gallery/?type=mods)
 [![Runs on Bun](https://img.shields.io/badge/runs%20on-Bun-f9f1e1)](https://bun.sh)
 
-![Usage Monitor shows remaining allowances alongside burndown charts, spare-allowance highlights, and historical token usage by model](herdr-app/preview.png)
+![Usage Monitor shows Antigravity allowances for Gemini and for Claude and GPT, alongside Claude's burndown charts and historical token usage by model](herdr-app/preview.png)
 
-**Always on screen.** What's left of each subscription's 5-hour session sits at the bottom left of the Herdr app's sidebar, above Settings: one row per coding agent, with its logo, a bar of what's left with a white tick where an even pace would be, and the % left. The bar takes the agent's traffic light (green untapped, yellow on pace, red tight), and the readout grows a row for each agent. A figure turns yellow at 30% or less and red at 10% or less. A blue ↻ after a figure means you hold a limit reset for that agent. Hover over an agent to see its limits and resets, and whether a reset is worth using soon (see [Spot unused allowance](#spot-unused-allowance)). When the sidebar is folded, a blue dot on the gauge stands in for the ↻.
+**Always on screen.** What's left of each subscription's 5-hour session sits at the bottom left of the Herdr app's sidebar, above Settings. Each coding agent gets a row with its logo, a bar showing what's left with a white tick for even pace, and the % left. Antigravity gets a row for each model group. The bar is green for untapped, yellow for on pace, and red for tight. A figure turns yellow at 30% or less and red at 10% or less. A blue ↻ after a figure means you hold a limit reset for that agent. Hover over an agent to see its limits and resets, and whether a reset is worth using soon (see [Spot unused allowance](#spot-unused-allowance)). When the sidebar is folded, a blue dot on the gauge stands in for the ↻.
 
-<img src="docs/herdr-app-sidebar.png" width="534" alt="The Herdr app's sidebar, bottom left: a gauge icon and &quot;5h session&quot;, then a row per agent with its logo, a bar of what's left with a white pace tick, and the % left: Claude 62% green with a blue reset mark, Codex 82% green with a blue reset mark counting 3, and Antigravity 64% yellow, above This computer">
+<img src="docs/herdr-app-sidebar.png" width="534" alt="Four 5-hour session rows in the Herdr sidebar. Claude has 62% left and one reset, Codex has 82% and three resets, and Antigravity has 64% for Gemini and 8% for Claude and GPT.">
 
 **One shortcut for the full breakdown.** Press <kbd>Cmd</kbd>+<kbd>U</kbd>, or click the readout, to see every limit, when it resets, and where allowance is going unused:
 

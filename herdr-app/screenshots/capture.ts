@@ -6,9 +6,9 @@
 //
 // It writes docs/herdr-app-allowances.png, docs/herdr-app-burndown.png,
 // docs/herdr-app-historical.png and docs/herdr-app-sidebar.png (the readout, at 2x), and repaints
-// the pictures inside herdr-app/preview.png's cards: Allowances, Claude's card with its Suggestion,
-// and under it the sidebar readout; Burndown, Claude's 5h session and 7d weekly side by side; and
-// History, the tokens-by-model bars. The rest of the preview (its paper, headline, card frames and
+// the pictures inside herdr-app/preview.png's cards: Allowances shows Antigravity's card from the
+// Usage panel above the sidebar readout, Burndown shows Claude's 5h session and 7d weekly side by
+// side, and History shows the tokens-by-model bars. The rest of the preview (its paper, headline, card frames and
 // titles) is a fixed design and stays as it is.
 //
 // Nothing real is read or changed. The window gets its own Herdr home, terminal core, data and
@@ -29,9 +29,9 @@ const preview = join(repo, "herdr-app", "preview.png");
 const WIDTH = 1740;
 const HEIGHT = 1040;
 const DIALOG = [WIDTH * 0.05, HEIGHT * 0.05, WIDTH * 0.9, HEIGHT * 0.9];
-// The sidebar's foot at 200%: the readout (its header and the sample's three provider rows), then
+// The sidebar's foot at 200%: the readout (its header and the sample's four rows), then
 // the footer's first row.
-const SIDEBAR = [0, 776, 534, 254];
+const SIDEBAR = [0, 740, 534, 290];
 
 // A picture in one of the preview's slots. Its strips are rects of a window shot, each inside a
 // card's border, so their edges sit on the card's plain background; they're scaled and laid one
@@ -48,16 +48,9 @@ interface Slot {
 
 // The breakdown's slots, each shot in a dialog narrowed (to `dialog`, a share of the window's
 // width) so its card is about the slot's width:
-// - Allowances: Claude's card is too tall for the slot, so two of its strips go in: its title and
-//   windows, then its Suggestion, leaving out the resets and credits between them.
 // - Burndown: Claude's 5h session and 7d weekly charts, side by side.
 // - History: the tokens-by-model bars and their legend, from the shorter plot of the Both mode.
 const PREVIEW: Array<Slot & { view: string; dialog: number; prefs?: object }> = [
-  {
-    view: "allowances", dialog: 0.34,
-    strips: [[596, 166, 548, 254], [596, 638, 548, 56]], scale: 0.73, stack: "column",
-    clear: [81, 261, 446, 232], sample: [80, 380],
-  },
   {
     view: "burndown", dialog: 0.1925,
     strips: [[726, 304, 288, 160], [726, 481, 288, 160]], scale: 0.74, stack: "row", gap: 14,
@@ -70,11 +63,19 @@ const PREVIEW: Array<Slot & { view: string; dialog: number; prefs?: object }> = 
   },
 ];
 
-// The readout's slot, under Claude's card in Allowances: the readout's header and provider rows,
+// Antigravity's compact allowance card at the foot of the right-hand Usage panel. Zoom out so
+// the card fits below the burndowns, and widen the panel to fill the preview slot.
+const PANEL_WIDTH = 760;
+const ALLOWANCES: Slot = {
+  strips: [[1216, 731, 503, 269]], scale: 0.85, stack: "column",
+  clear: [81, 261, 446, 232], sample: [80, 380],
+};
+
+// The readout's slot under Allowances: the readout's header and four rows,
 // shot at 200% with the sidebar widened to READOUT_SIDEBAR px so its bars fill the slot's width.
 const READOUT_SIDEBAR = 480;
 const READOUT: Slot = {
-  strips: [[16, 805, 920, 152]], scale: 0.474, stack: "column",
+  strips: [[16, 769, 920, 188]], scale: 0.39, stack: "column",
   clear: [84, 511, 441, 74], sample: [79, 548],
 };
 
@@ -148,7 +149,10 @@ function setUp() {
   writeFileSync(join(appHome, "window.json"),
     JSON.stringify({ state: "windowed", bounds: [80, 38, WIDTH, HEIGHT] }));
   // Skips the welcome: a floating window that overlay.close leaves open, over the sidebar.
-  writeFileSync(join(appHome, "shared.json"), JSON.stringify({ "frame.welcomed": "skipped" }));
+  writeFileSync(join(appHome, "shared.json"), JSON.stringify({
+    "frame.welcomed": "skipped",
+    "usage-monitor.pinnedProvider": "antigravity",
+  }));
   const skip = new Set(["bridge.js", "main.js", "config.json", "gpui-kit.d.ts", "jsconfig.json"]);
   for (const file of readdirSync(modSource)) {
     if (!skip.has(file)) copyFileSync(join(modSource, file), join(mod, file));
@@ -217,6 +221,22 @@ async function installReadout() {
   await Bun.sleep(3000);
 }
 
+async function capturePanel() {
+  run(herdr, "do", "overlay.close");
+  writeFileSync(join(appHome, "settings.json"), JSON.stringify({ zoom: 0.7 }));
+  await Bun.sleep(2000);
+  run(herdr, "do", "layout.resize", "--id", "panel", "--px", String(PANEL_WIDTH));
+  run(herdr, "do", "layout.select", "--stack", "panel-body", "--child", "usage-monitor-panel");
+  run(herdr, "do", "layout.show", "--id", "panel");
+  await Bun.sleep(3000);
+  const problems = errors();
+  if (problems.length) throw new Error(`Herdr reported: ${JSON.stringify(problems)}`);
+  const shot = join(root, "usage-panel.png");
+  run(herdr, "shot", shot);
+  fillSlot(shot, ALLOWANCES);
+  run(herdr, "do", "layout.hide", "--id", "panel");
+}
+
 // The readout and the sidebar rows below it, at 2x: Herdr zoomed to 200%, with any dialog
 // closed so it doesn't cover the sidebar.
 async function captureSidebar() {
@@ -277,6 +297,7 @@ try {
   await capture("burndown");
   await capture("historical");
   for (const card of PREVIEW) await capturePreviewCard(card);
+  await capturePanel();
   await captureSidebar();
   console.log(`Updated ${preview}`);
 } finally {
