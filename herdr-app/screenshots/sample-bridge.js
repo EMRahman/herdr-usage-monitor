@@ -250,8 +250,10 @@ if (import.meta.main) {
     : process.argv.includes("--history")
       ? { burndowns }
       : { report, parts: [
-          { id: "claude", name: "Claude", remaining: 62 }, { id: "codex", name: "Codex", remaining: 82 },
-          { id: "antigravity", name: "AGY", remaining: 64 },
+          { id: "claude", name: "Claude", remaining: 62 },
+          { id: "codex", name: "Codex", remaining: 82 },
+          { id: "antigravity", name: `AGY ${gemini}`, group: gemini, remaining: buckets(gemini)[0].remaining_percent },
+          { id: "antigravity", name: `AGY ${shared}`, group: shared, remaining: buckets(shared)[0].remaining_percent },
         ] };
   console.log(JSON.stringify(payload));
 }
