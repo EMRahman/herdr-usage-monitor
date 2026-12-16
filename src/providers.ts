@@ -14,6 +14,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { GenericProvider } from "./fetcher.ts";
+import { routeActivity, type RouteActivity } from "./history/model-usage.ts";
 
 const MAX_READ_BYTES = 1024 * 1024;
 const COMMAND_TIMEOUT_MS = 4_000;
@@ -949,6 +950,67 @@ async function fetchOpenRouterProviders(): Promise<GenericProvider[]> {
   }
 }
 
+// ---- NVIDIA NIM (through Pi) ----
+
+/**
+ * Pi's routes to NVIDIA's API: its built-in "nvidia" provider, and any provider in its models.json
+ * whose base URL is NVIDIA's (as "nvidia-nim" at integrate.api.nvidia.com).
+ */
+export function nvidiaRoutes(env: Record<string, string | undefined> = process.env, home = homedir()): string[] {
+  const routes = new Set(["nvidia", "nvidia-nim"]);
+  const providers = record(record(parseJson(readText(join(piAgentDir(env, home), "models.json"))))["providers"]);
+  for (const [name, entry] of Object.entries(providers)) {
+    const url = text(record(entry)["baseUrl"]);
+    try {
+      if (url && /(^|\.)nvidia\.com$/.test(new URL(url).hostname)) routes.add(name);
+    } catch {}
+  }
+  return [...routes];
+}
+
+/** "1.2K", "6.7M": a count as it reads at a glance. */
+export function compact(value: number): string {
+  for (const [size, unit] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) {
+    if (value >= size) return `${(value / size).toFixed(value >= size * 100 ? 0 : 1).replace(/\.0$/, "")}${unit}`;
+  }
+  return String(value);
+}
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * NVIDIA's API is free to prototype with and reports nothing to count down: no credits, no daily
+ * cap, and a per-minute request limit it doesn't publish (it answers 429 past it). So NVIDIA NIM
+ * is the requests Pi made through it today, from Pi's logs, shown once Pi has used it in a week.
+ */
+export function nvidiaProvider(today: RouteActivity | null, week: RouteActivity | null): GenericProvider | null {
+  if (!week) return null;
+  const notes: NonNullable<GenericProvider["notes"]> = [{ label: "Limit", value: "requests per minute (not published)" }];
+  if (today) {
+    notes.push({ label: "Today", value: `${plural(today.requests, "request")} · ${compact(today.input)} in · ${compact(today.output)} out` });
+    if (today.cacheRead > 0) notes.push({ label: "Cached input today", value: compact(today.cacheRead) });
+    notes.push({ label: "Busiest minute today", value: plural(today.busiestMinute, "request") });
+    if (today.rateLimited > 0) notes.push({ label: "Rate-limited today", value: plural(today.rateLimited, "time") });
+  } else {
+    notes.push({ label: "Today", value: "no requests yet" });
+  }
+  if (week.rateLimited > (today?.rateLimited ?? 0)) {
+    notes.push({ label: "Rate-limited in 7 days", value: plural(week.rateLimited, "time") });
+  }
+  return { id: "nvidia", account: "", plan: "Free, no daily cap", windows: [], notes, problem: null };
+}
+
+function fetchNvidiaProviders(now = Date.now()): GenericProvider[] {
+  const routes = nvidiaRoutes();
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const provider = nvidiaProvider(
+    routeActivity("pi", routes, midnight.getTime()),
+    routeActivity("pi", routes, now - 7 * 86_400_000),
+  );
+  return provider ? [provider] : [];
+}
+
 export async function fetchOtherProviders(): Promise<GenericProvider[]> {
   const [cursor, copilot, grok, opencode, openrouter] = await Promise.all([
     fetchCursorProviders(),
@@ -957,5 +1019,5 @@ export async function fetchOtherProviders(): Promise<GenericProvider[]> {
     fetchOpencodeProviders(),
     fetchOpenRouterProviders(),
   ]);
-  return [...cursor, ...copilot, ...grok, ...opencode, ...openrouter];
+  return [...cursor, ...copilot, ...grok, ...opencode, ...openrouter, ...fetchNvidiaProviders()];
 }

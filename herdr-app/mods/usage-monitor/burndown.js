@@ -14,7 +14,7 @@ import { duration, localTime, timed } from "./time.js";
 export const PROVIDER_NAMES = {
   claude: "Claude", codex: "Codex", antigravity: "Antigravity",
   copilot: "GitHub Copilot", cursor: "Cursor", grok: "Grok", opencode: "OpenCode",
-  openrouter: "OpenRouter",
+  openrouter: "OpenRouter", nvidia: "NVIDIA NIM",
 };
 
 const ORDER = ["claude", "codex", "antigravity"];
@@ -250,11 +250,14 @@ export function burndownChart(t, b, activity, id, now, compact = false, selectPr
 
 /**
  * The local activity under a provider's charts. OpenRouter's free requests are spent from Pi, so
- * its charts show Pi's requests to free (":free") models.
+ * its charts show Pi's requests to OpenRouter's free (":free") models: "openrouter/…:free", as Pi
+ * names a model after its route.
  */
 export function chartActivity(modelUsage, provider) {
   const events = modelUsage ?? [];
-  if (provider === "openrouter") return events.filter((event) => event.provider === "pi" && /:free$/.test(event.model));
+  if (provider === "openrouter") {
+    return events.filter((event) => event.provider === "pi" && /^openrouter\/.*:free$/.test(event.model));
+  }
   return events.filter((event) => event.provider === provider);
 }
 

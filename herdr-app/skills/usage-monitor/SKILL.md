@@ -16,7 +16,8 @@ after it picks options:
 
 - nothing: every provider, with graphs;
 - a provider name (`claude`, `codex`, `antigravity` or `agy`, `cursor`, `copilot`, `grok`,
-  `opencode`, `openrouter` or `pi`): only that one, as `--provider=<id>` (`pi` is `openrouter`);
+  `opencode`, `openrouter` or `pi`, `nvidia` or `nim`): only that one, as `--provider=<id>` (`pi` is
+  `openrouter`, `nim` is `nvidia`);
 - `status` or `brief` (also `no graph`): the limits, pace and resets without the burndown graphs,
   as `--no-graph`;
 - `refresh` or `now`: add `--refresh`, which asks every provider now instead of using readings

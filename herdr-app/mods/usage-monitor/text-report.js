@@ -16,7 +16,8 @@ const GRAPH_ROWS = 5;
 const GUTTER = 4; // "100|"
 
 const NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor",
-  copilot: "GitHub Copilot", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter" };
+  copilot: "GitHub Copilot", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM" };
 const LIGHT_WORD = { untapped: "untapped", "on-pace": "on pace", tight: "tight" };
 
 const ORDER = ["claude", "codex", "antigravity"];
@@ -127,14 +128,16 @@ export function statusLines(report, now, width) {
     const title = [providerName(base), pool.name, account].filter(Boolean).join(" · ");
     const plan = pool.plan ? ` (${pool.plan})` : "";
     lines.push("", ...wrap(`${title}${plan}`, width, "  "));
-    if (!pool.windows.length) {
-      const problem = (own.others ?? []).find((p) => p.id === base)?.problem;
+    const other = (own.others ?? []).find((p) => p.id === base);
+    if (!pool.windows.length && !other?.notes?.length) {
+      const problem = other?.problem;
       lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
     }
     for (const w of pool.windows) lines.push(...windowLines(w, width, now));
     // Credits a provider in report.others reports beside its limits (a key's spend limit, say).
-    const credits = (own.others ?? []).find((p) => p.id === base)?.credits;
+    const credits = other?.credits;
     if (credits?.balance) lines.push(...wrap(`${credits.label || "Credits"}: ${credits.balance}`, width - 2, "    ").map((l, i) => (i ? l : `  ${l}`)));
+    for (const note of other?.notes ?? []) lines.push(...wrap(`${note.label}: ${note.value}`, width - 2, "    ").map((l, i) => (i ? l : `  ${l}`)));
     // Antigravity's model groups share one account and its resets: list them once.
     const resetKey = `${base}\u0000${pool.account ?? ""}`;
     if (!seenResets.has(resetKey)) {
@@ -217,9 +220,9 @@ const rank = (id) => (ORDER.includes(id) ? ORDER.indexOf(id) : ORDER.length);
 export function textReport({ report, burndowns = [], now = Date.now(), width = DEFAULT_WIDTH, graph = true, provider } = {}) {
   const w = clampWidth(width);
   if (!report) return "Usage Monitor\n\nNo allowance readings yet. Open Herdr with Usage Monitor installed, or sign in to a supported CLI, then try again.";
-  // Aliases: agy is Antigravity, and Pi's allowance is its free OpenRouter requests.
+  // Aliases: agy is Antigravity, Pi's allowance is its free OpenRouter requests, and nim is NVIDIA.
   const asked = provider ? String(provider).toLowerCase() : null;
-  const only = asked === "pi" ? "openrouter" : asked;
+  const only = ({ pi: "openrouter", nim: "nvidia" })[asked] ?? asked;
   const filtered = only ? {
     ...report,
     claude: only === "claude" ? report.claude : null,

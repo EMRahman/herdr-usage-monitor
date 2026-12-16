@@ -31,7 +31,8 @@ function sampleAge(at, now) {
 }
 
 const SAMPLE_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity",
-  cursor: "Cursor", copilot: "GitHub Copilot", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter" };
+  cursor: "Cursor", copilot: "GitHub Copilot", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM" };
 const STALE_MS = 5 * 60_000;
 const STALE_GRACE_MS = 2 * 60_000;
 

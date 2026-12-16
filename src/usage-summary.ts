@@ -9,6 +9,7 @@ const SHORT_NAMES: Record<string, string> = {
   copilot: "Copilot",
   opencode: "OpenCode",
   openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM",
 };
 
 /** One provider in the compact summary: its % remaining, or a problem note instead. */

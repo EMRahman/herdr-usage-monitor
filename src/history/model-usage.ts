@@ -52,7 +52,8 @@ type ModelUse = {
   effort: string | null;
   modelProvider: string | null;
   sessionId: string | null;
-  sourceKind: "usage" | "turn";
+  /** "rate-limited": a request the provider turned away with a 429 (Pi logs these). */
+  sourceKind: "usage" | "turn" | "rate-limited";
   tokens: TokenCounts | null;
   promptTurnId?: string;
 };
@@ -265,6 +266,9 @@ function parseClaudeLine(line: string, cutoff: number, logId: string): ModelUse 
 // provider, model, usage: {input, output, cacheRead, cacheWrite, reasoning}, thinkingLevel}}, where
 // input leaves out cache reads, as in Claude Code's logs. Message ids are unique within a session
 // file, which is one session.
+//
+// Pi can reach one model by several routes (NVIDIA's own API, OpenRouter's free or paid tier), so
+// a model is named the way Pi names it, after its route: "nvidia-nim/nvidia/nemotron-…".
 function parsePiLine(line: string, cutoff: number, logId: string): ModelUse | undefined {
   if (!/"role"\s*:\s*"assistant"/.test(line)) return;
   let event: Record<string, unknown> | undefined;
@@ -280,8 +284,11 @@ function parsePiLine(line: string, cutoff: number, logId: string): ModelUse | un
 
   const id = label(event.id);
   // OpenRouter marks a model alias with "~" ("~z-ai/glm-latest:free").
-  const model = label(typeof message.model === "string" ? message.model.replace(/^~/, "") : null);
+  const modelId = typeof message.model === "string" ? message.model.replace(/^~/, "") : "";
+  const route = label(message.provider);
+  const model = label(route && modelId ? `${route}/${modelId}` : modelId);
   if (!id || !model) return;
+  const rateLimited = message.stopReason === "error" && /^\s*429\b/.test(nonEmptyString(message.errorMessage));
 
   const usage = object(message.usage);
   const tokens: TokenCounts | null = hasFiniteTokenField(usage, ["input", "output", "cacheRead", "cacheWrite"]) && usage
@@ -299,10 +306,10 @@ function parsePiLine(line: string, cutoff: number, logId: string): ModelUse | un
     at,
     model,
     effort: label(message.thinkingLevel),
-    modelProvider: label(message.provider) ?? inferModelProvider(model, "unknown"),
+    modelProvider: route ?? inferModelProvider(modelId, "unknown"),
     sessionId: shortHash(`pi:${logId}`),
     // A failed request is logged with every count at 0: activity, but no usage.
-    sourceKind: tokens && hasAnyTokens(tokens) ? "usage" : "turn",
+    sourceKind: tokens && hasAnyTokens(tokens) ? "usage" : rateLimited ? "rate-limited" : "turn",
     tokens: tokens && hasAnyTokens(tokens) ? tokens : null,
   };
 }
@@ -1120,6 +1127,49 @@ export function readModelUsage(from: number, through: number, file = historyFile
   }
 }
 
+export interface RouteActivity {
+  requests: number;
+  rateLimited: number;
+  /** The most requests begun in any one clock minute. */
+  busiestMinute: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+}
+
+/**
+ * One agent's requests through the given routes (its model_provider, as Pi names them) since
+ * `from`, for a provider that reports no quota of its own (NVIDIA NIM), or null when none.
+ */
+export function routeActivity(provider: Provider, routes: string[], from: number, file = historyFile()): RouteActivity | null {
+  if (!routes.length || !existsSync(file)) return null;
+  try {
+    const db = openHistoryDatabase(file, true);
+    try {
+      if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'model_usage'").get()) return null;
+      const marks = routes.map(() => "?").join(", ");
+      const args = [provider, from, ...routes] as const;
+      const where = `provider = ? AND observed_at >= ? AND model_provider IN (${marks})`;
+      const totals = db.query<Omit<RouteActivity, "busiestMinute">, typeof args>(`
+        SELECT count(*) AS requests,
+          coalesce(sum(source_kind = 'rate-limited'), 0) AS rateLimited,
+          coalesce(sum(input_tokens), 0) AS input, coalesce(sum(output_tokens), 0) AS output,
+          coalesce(sum(cache_read_tokens), 0) AS cacheRead
+        FROM model_usage WHERE ${where}
+      `).get(...args);
+      if (!totals?.requests) return null;
+      const busiest = db.query<{ busiest: number }, typeof args>(`
+        SELECT max(n) AS busiest FROM (SELECT count(*) AS n FROM model_usage WHERE ${where} GROUP BY observed_at / 60000)
+      `).get(...args);
+      return { ...totals, busiestMinute: busiest?.busiest ?? 0 };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 /** The latest observed activity timestamp for each provider in history.sqlite. */
 export function latestModelActivity(file = historyFile()): Record<string, number> {
   if (!existsSync(file)) return {};
@@ -1187,6 +1237,7 @@ export async function syncModelUsage(
         session_id = coalesce(model_usage.session_id, excluded.session_id),
         source_kind = CASE
           WHEN excluded.input_tokens IS NOT NULL THEN 'usage'
+          WHEN excluded.source_kind = 'rate-limited' THEN excluded.source_kind
           ELSE coalesce(model_usage.source_kind, excluded.source_kind)
         END,
         input_tokens = CASE

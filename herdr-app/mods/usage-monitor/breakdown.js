@@ -7,7 +7,8 @@ import { historicalView } from "./historical.js";
 import { PROMPT_PROVIDERS } from "./prompt-providers.js";
 import { duration, formatInt, localTime, refreshDuration, sampleStatus, timed } from "./time.js";
 
-const PROVIDERS = { copilot: "GitHub Copilot", cursor: "Cursor", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter" };
+const PROVIDERS = { copilot: "GitHub Copilot", cursor: "Cursor", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM" };
 const NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", ...PROVIDERS };
 
 function remaining(used) {
@@ -213,6 +214,8 @@ function providerCards(t, report, spares, compact = false) {
       const credits = provider.credits;
       rows.push(row(credits.label || "Credits", remaining(credits.used_percent ?? NaN), credits.balance));
     }
+    // A provider with no quota to count down (NVIDIA NIM) says what's been used instead.
+    for (const note of provider.notes ?? []) rows.push(row(note.label, null, "", undefined, note.value));
     for (const entry of heldBy(provider.id)) {
       rows.push(heldRow(entry, `Reset credits · ${entry.count} available`, timed("Expires", entry.expiresAt)));
     }
