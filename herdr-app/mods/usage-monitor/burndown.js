@@ -7,13 +7,14 @@
 // activity under the pointer.
 import { div, svg } from "gpui-kit";
 import { h_flex, HoverCard, v_flex } from "gpui-base";
-import { MARGIN, RESET_COLOR, light, lightColor, outlook } from "./pace.js";
+import { MARGIN, RESET_COLOR, WINDOW_NAMES, light, lightColor, outlook } from "./pace.js";
 import { quotaModelFilter, supportsPromptPreviews } from "./prompt-providers.js";
 import { duration, localTime, timed } from "./time.js";
 
 export const PROVIDER_NAMES = {
   claude: "Claude", codex: "Codex", antigravity: "Antigravity",
   copilot: "GitHub Copilot", cursor: "Cursor", grok: "Grok", opencode: "OpenCode",
+  openrouter: "OpenRouter", nvidia: "NVIDIA NIM",
 };
 
 const ORDER = ["claude", "codex", "antigravity"];
@@ -215,7 +216,8 @@ function plot(t, b, activity, id, now, selectPrompts, runsOutAt = null) {
 export function burndownChart(t, b, activity, id, now, compact = false, selectPrompts) {
   const lit = light({ remaining: b.left, resetsAt: b.reset, length: b.length, now });
   const color = lit.level ? lightColor(t, lit.level) : t.foreground;
-  const title = [b.accountLabel, b.group, b.label].filter(Boolean).join(" · ");
+  // Providers read through report.others name a limit by its kind ("day"): say "Daily" instead.
+  const title = [b.accountLabel, b.group, WINDOW_NAMES[b.label] ?? b.label].filter(Boolean).join(" · ");
   const hasReset = Boolean(b.reset && Number.isFinite(Date.parse(b.reset)));
   const unstarted = !hasReset && b.end > now;
   const startLabel = unstarted ? "Now" : localTime(b.start);
@@ -246,6 +248,19 @@ export function burndownChart(t, b, activity, id, now, compact = false, selectPr
       .child(compact && hasReset ? "Reset" : end));
 }
 
+/**
+ * The local activity under a provider's charts. OpenRouter's free requests are spent from Pi, so
+ * its charts show Pi's requests to OpenRouter's free (":free") models: "openrouter/…:free", as Pi
+ * names a model after its route.
+ */
+export function chartActivity(modelUsage, provider) {
+  const events = modelUsage ?? [];
+  if (provider === "openrouter") {
+    return events.filter((event) => event.provider === "pi" && /^openrouter\/.*:free$/.test(event.model));
+  }
+  return events.filter((event) => event.provider === provider);
+}
+
 function activityForChart(b, activity) {
   const matchesModel = quotaModelFilter(b.provider, b.group, b.label);
   return matchesModel ? activity.filter(({ model }) => matchesModel(model)) : activity;
@@ -270,13 +285,8 @@ export function burndownCards(t, burndowns, modelUsage = [], now = Date.now(), h
     if (!byProvider.has(b.provider)) byProvider.set(b.provider, []);
     byProvider.get(b.provider).push(b);
   }
-  const activityByProvider = new Map();
-  for (const event of modelUsage) {
-    if (!activityByProvider.has(event.provider)) activityByProvider.set(event.provider, []);
-    activityByProvider.get(event.provider).push(event);
-  }
   return [...byProvider].map(([provider, list]) => {
-    const activity = activityByProvider.get(provider) ?? [];
+    const activity = chartActivity(modelUsage, provider);
     const charts = list.map((b, i) => burndownChart(t, b, activity, `burndown-${provider}-${i}`, now, false,
       supportsPromptPreviews(provider) ? selectPrompts : undefined));
     const resets = resetRows(t, held, provider);

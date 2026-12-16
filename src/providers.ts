@@ -14,6 +14,7 @@ import { open, type FileHandle } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { GenericProvider } from "./fetcher.ts";
+import { routeActivity, type RouteActivity } from "./history/model-usage.ts";
 
 const MAX_READ_BYTES = 1024 * 1024;
 const COMMAND_TIMEOUT_MS = 4_000;
@@ -859,12 +860,164 @@ async function fetchOpencodeProviders(): Promise<GenericProvider[]> {
   }
 }
 
+// ---- OpenRouter (the key Pi signs in with) ----
+
+/** Pi's settings folder, as Pi itself finds it. */
+export function piAgentDir(env: Record<string, string | undefined> = process.env, home = homedir()): string {
+  return env["PI_CODING_AGENT_DIR"] || join(home, ".pi", "agent");
+}
+
+/**
+ * The OpenRouter key to read the allowance with: Pi's saved sign-in, else $OPENROUTER_API_KEY. Pi
+ * also takes the name of an environment variable in its place, so that's looked up. A key Pi gets
+ * by running a command ("!…") is left alone: this only reads, and never runs anything.
+ */
+export function openRouterKey(env: Record<string, string | undefined> = process.env, home = homedir()): string | null {
+  const entry = record(record(parseJson(readText(join(piAgentDir(env, home), "auth.json"))))["openrouter"]);
+  const saved = entry["type"] === "api_key" ? text(entry["key"]) : null;
+  if (saved && !saved.startsWith("!")) {
+    const name = saved.replace(/^\$/, "");
+    const resolved = /^[A-Z_][A-Z0-9_]*$/.test(name) ? text(env[name]) : saved;
+    if (resolved) return resolved;
+  }
+  return text(env["OPENROUTER_API_KEY"]);
+}
+
+const dollars = (value: number) => `$${value.toFixed(2)}`;
+
+/** The next midnight UTC, when OpenRouter's free-model count starts again. */
+function nextUtcMidnight(now: number): string {
+  const day = new Date(now);
+  return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1)).toISOString();
+}
+
+/**
+ * OpenRouter's GET /api/v1/key as an allowance. The limit that matters on free (":free") models is
+ * requests per UTC day: 50, or 1,000 once the account has bought $10 of credits, so the limit it
+ * reports also says which tier the account is on. A spending cap set on the key shows as credits.
+ */
+export function openRouterProvider(body: unknown, now = Date.now()): GenericProvider | null {
+  const data = record(record(body)["data"]);
+  const free = record(data["free_model_daily_requests"]);
+  const limit = number(free["limit"]);
+  const used = number(free["used"]) ?? (limit !== null ? limit - (number(free["remaining"]) ?? limit) : null);
+  if (limit === null || limit <= 0 || used === null) return null;
+  const plan = limit >= 1000
+    ? `${String(limit).replace(/\B(?=(\d{3})+$)/g, ",")} free requests/day`
+    : `${limit} free requests/day (1,000 after $10 of credits)`;
+
+  let credits: GenericProvider["credits"] = null;
+  const cap = number(data["limit"]);
+  if (cap !== null && cap > 0) {
+    const left = Math.max(0, number(data["limit_remaining"]) ?? cap);
+    const reset = text(data["limit_reset"]);
+    credits = {
+      label: reset ? `Key spend limit (${reset})` : "Key spend limit",
+      balance: `${dollars(left)} of ${dollars(cap)} left`,
+      used_percent: percent(((cap - left) / cap) * 100),
+    };
+  } else {
+    const month = number(data["usage_monthly"]);
+    if (month !== null && month > 0) credits = { label: "Paid usage this month", balance: dollars(month), used_percent: null };
+  }
+
+  return {
+    id: "openrouter",
+    account: "",
+    plan,
+    windows: [{ kind: "day", scope: "free models", used_percent: percent((used / limit) * 100), resets_at: nextUtcMidnight(now) }],
+    credits,
+    problem: null,
+  };
+}
+
+async function fetchOpenRouterProviders(): Promise<GenericProvider[]> {
+  const key = openRouterKey();
+  if (!key) return [];
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/key", {
+      headers: { authorization: `Bearer ${key}`, accept: "application/json", "user-agent": USER_AGENT },
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return [{ id: "openrouter", account: "", plan: null, windows: [], problem: "expired" }];
+    }
+    if (!res.ok) return [];
+    const provider = openRouterProvider(await res.json());
+    return provider ? [provider] : [];
+  } catch {
+    return [];
+  }
+}
+
+// ---- NVIDIA NIM (through Pi) ----
+
+/**
+ * Pi's routes to NVIDIA's API: its built-in "nvidia" provider, and any provider in its models.json
+ * whose base URL is NVIDIA's (as "nvidia-nim" at integrate.api.nvidia.com).
+ */
+export function nvidiaRoutes(env: Record<string, string | undefined> = process.env, home = homedir()): string[] {
+  const routes = new Set(["nvidia", "nvidia-nim"]);
+  const providers = record(record(parseJson(readText(join(piAgentDir(env, home), "models.json"))))["providers"]);
+  for (const [name, entry] of Object.entries(providers)) {
+    const url = text(record(entry)["baseUrl"]);
+    try {
+      if (url && /(^|\.)nvidia\.com$/.test(new URL(url).hostname)) routes.add(name);
+    } catch {}
+  }
+  return [...routes];
+}
+
+/** "1.2K", "6.7M": a count as it reads at a glance. */
+export function compact(value: number): string {
+  for (const [size, unit] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) {
+    if (value >= size) return `${(value / size).toFixed(value >= size * 100 ? 0 : 1).replace(/\.0$/, "")}${unit}`;
+  }
+  return String(value);
+}
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * NVIDIA's API is free to prototype with and reports nothing to count down: no credits, no daily
+ * cap, and a per-minute request limit it doesn't publish (it answers 429 past it). So NVIDIA NIM
+ * is the requests Pi made through it today, from Pi's logs, shown once Pi has used it in a week.
+ */
+export function nvidiaProvider(today: RouteActivity | null, week: RouteActivity | null): GenericProvider | null {
+  if (!week) return null;
+  const notes: NonNullable<GenericProvider["notes"]> = [{ label: "Limit", value: "requests per minute (not published)" }];
+  if (today) {
+    notes.push({ label: "Today", value: `${plural(today.requests, "request")} · ${compact(today.input)} in · ${compact(today.output)} out` });
+    if (today.cacheRead > 0) notes.push({ label: "Cached input today", value: compact(today.cacheRead) });
+    notes.push({ label: "Busiest minute today", value: plural(today.busiestMinute, "request") });
+    if (today.rateLimited > 0) notes.push({ label: "Rate-limited today", value: plural(today.rateLimited, "time") });
+  } else {
+    notes.push({ label: "Today", value: "no requests yet" });
+  }
+  if (week.rateLimited > (today?.rateLimited ?? 0)) {
+    notes.push({ label: "Rate-limited in 7 days", value: plural(week.rateLimited, "time") });
+  }
+  return { id: "nvidia", account: "", plan: "Free, no daily cap", windows: [], notes, problem: null };
+}
+
+function fetchNvidiaProviders(now = Date.now()): GenericProvider[] {
+  const routes = nvidiaRoutes();
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const provider = nvidiaProvider(
+    routeActivity("pi", routes, midnight.getTime()),
+    routeActivity("pi", routes, now - 7 * 86_400_000),
+  );
+  return provider ? [provider] : [];
+}
+
 export async function fetchOtherProviders(): Promise<GenericProvider[]> {
-  const [cursor, copilot, grok, opencode] = await Promise.all([
+  const [cursor, copilot, grok, opencode, openrouter] = await Promise.all([
     fetchCursorProviders(),
     fetchCopilotProviders(),
     fetchGrokProviders(),
     fetchOpencodeProviders(),
+    fetchOpenRouterProviders(),
   ]);
-  return [...cursor, ...copilot, ...grok, ...opencode];
+  return [...cursor, ...copilot, ...grok, ...opencode, ...openrouter, ...fetchNvidiaProviders()];
 }

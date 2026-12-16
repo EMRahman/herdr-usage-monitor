@@ -12,7 +12,7 @@ const CODEX_TWIN_WINDOW_MS = 5 * 60_000;
 const MAX_CODEX_TURNS = 64;
 const MAX_CODEX_RESPONSE_KEYS = 64;
 
-export type Provider = "claude" | "codex" | "antigravity";
+export type Provider = "claude" | "codex" | "antigravity" | "pi";
 export type LogRoot = { provider: Provider; path: string };
 
 export interface TokenCounts {
@@ -52,7 +52,8 @@ type ModelUse = {
   effort: string | null;
   modelProvider: string | null;
   sessionId: string | null;
-  sourceKind: "usage" | "turn";
+  /** "rate-limited": a request the provider turned away with a 429 (Pi logs these). */
+  sourceKind: "usage" | "turn" | "rate-limited";
   tokens: TokenCounts | null;
   promptTurnId?: string;
 };
@@ -117,6 +118,10 @@ export function localLogs(): LogRoot[] {
   if (!process.env.ANTIGRAVITY_APP_DATA_DIR) {
     roots.push({ provider: "antigravity", path: join(homedir(), ".gemini", "antigravity", "brain") });
   }
+  // Pi keeps its sessions where its own settings say: PI_CODING_AGENT_SESSION_DIR, else the
+  // sessions folder of PI_CODING_AGENT_DIR (~/.pi/agent).
+  const pi = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  roots.push({ provider: "pi", path: process.env.PI_CODING_AGENT_SESSION_DIR || join(pi, "sessions") });
   return roots;
 }
 
@@ -252,6 +257,60 @@ function parseClaudeLine(line: string, cutoff: number, logId: string): ModelUse 
     sessionId,
     sourceKind: tokens ? "usage" : "turn",
     tokens,
+  };
+}
+
+// ---- Pi ----
+
+// Pi writes one JSON line per message. A reply is {type: "message", message: {role: "assistant",
+// provider, model, usage: {input, output, cacheRead, cacheWrite, reasoning}, thinkingLevel}}, where
+// input leaves out cache reads, as in Claude Code's logs. Message ids are unique within a session
+// file, which is one session.
+//
+// Pi can reach one model by several routes (NVIDIA's own API, OpenRouter's free or paid tier), so
+// a model is named the way Pi names it, after its route: "nvidia-nim/nvidia/nemotron-…".
+function parsePiLine(line: string, cutoff: number, logId: string): ModelUse | undefined {
+  if (!/"role"\s*:\s*"assistant"/.test(line)) return;
+  let event: Record<string, unknown> | undefined;
+  try {
+    event = object(JSON.parse(line));
+  } catch {
+    return;
+  }
+  const message = object(event?.message);
+  if (event?.type !== "message" || message?.role !== "assistant") return;
+  const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+  if (!Number.isFinite(at) || at < cutoff) return;
+
+  const id = label(event.id);
+  // OpenRouter marks a model alias with "~" ("~z-ai/glm-latest:free").
+  const modelId = typeof message.model === "string" ? message.model.replace(/^~/, "") : "";
+  const route = label(message.provider);
+  const model = label(route && modelId ? `${route}/${modelId}` : modelId);
+  if (!id || !model) return;
+  const rateLimited = message.stopReason === "error" && /^\s*429\b/.test(nonEmptyString(message.errorMessage));
+
+  const usage = object(message.usage);
+  const tokens: TokenCounts | null = hasFiniteTokenField(usage, ["input", "output", "cacheRead", "cacheWrite"]) && usage
+    ? {
+        input: toNonNegInt(usage.input),
+        output: toNonNegInt(usage.output),
+        cacheRead: toNonNegInt(usage.cacheRead),
+        cacheWrite: toNonNegInt(usage.cacheWrite),
+        reasoning: toNonNegInt(usage.reasoning),
+      }
+    : null;
+
+  return {
+    id: hash(`${logId}:${id}`),
+    at,
+    model,
+    effort: label(message.thinkingLevel),
+    modelProvider: route ?? inferModelProvider(modelId, "unknown"),
+    sessionId: shortHash(`pi:${logId}`),
+    // A failed request is logged with every count at 0: activity, but no usage.
+    sourceKind: tokens && hasAnyTokens(tokens) ? "usage" : rateLimited ? "rate-limited" : "turn",
+    tokens: tokens && hasAnyTokens(tokens) ? tokens : null,
   };
 }
 
@@ -696,7 +755,9 @@ async function readLog(
         ? parseCodexLine(line, cutoff, logId, codexState)
         : provider === "claude"
           ? parseClaudeLine(line, cutoff, logId)
-          : parseAntigravityLine(line, cutoff, logId, convId);
+          : provider === "pi"
+            ? parsePiLine(line, cutoff, logId)
+            : parseAntigravityLine(line, cutoff, logId, convId);
       if (observe) {
         if (!observe(line, entry)) return { usage, offset, interrupted: true };
       } else if (entry) usage.push(entry);
@@ -895,6 +956,25 @@ function claudePromptObserver(logId: string, record: RecordPrompt): PromptObserv
   };
 }
 
+// A prompt is a user message; the replies that follow, up to the next one, are its activity.
+function piPromptObserver(logId: string, record: RecordPrompt): PromptObserver {
+  let active: PromptActivity | undefined;
+  return (line, entry) => {
+    if (entry) return active;
+    if (!/"role"\s*:\s*"user"/.test(line)) return;
+    const event = parsePromptEvent(line);
+    const message = object(event?.message);
+    if (event?.type !== "message" || message?.role !== "user") return;
+    const content = message.content;
+    const text = Array.isArray(content) ? content.flatMap((item) => {
+      const part = object(item);
+      return part?.type === "text" ? [nonEmptyString(part.text)] : [];
+    }).join("\n").trim() : nonEmptyString(content);
+    const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+    active = record(`${logId}:${nonEmptyString(event.id) || `${at}:${hash(text)}`}`, at, text);
+  };
+}
+
 function antigravityPromptObserver(conversationId: string, record: RecordPrompt): PromptObserver {
   let active: PromptActivity | undefined;
   return (line, entry) => {
@@ -987,6 +1067,7 @@ export async function readPrompts(
       };
       const observe = provider === "codex" ? codexPromptObserver(state, id, record)
         : provider === "claude" ? claudePromptObserver(id, record)
+        : provider === "pi" ? piPromptObserver(id, record)
         : antigravityPromptObserver(antigravityConversationId(path, id), record);
       try {
         const cutoff = mode === "burndown" ? -Infinity : from;
@@ -1043,6 +1124,49 @@ export function readModelUsage(from: number, through: number, file = historyFile
     `).all(from, through);
   } finally {
     db.close();
+  }
+}
+
+export interface RouteActivity {
+  requests: number;
+  rateLimited: number;
+  /** The most requests begun in any one clock minute. */
+  busiestMinute: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+}
+
+/**
+ * One agent's requests through the given routes (its model_provider, as Pi names them) since
+ * `from`, for a provider that reports no quota of its own (NVIDIA NIM), or null when none.
+ */
+export function routeActivity(provider: Provider, routes: string[], from: number, file = historyFile()): RouteActivity | null {
+  if (!routes.length || !existsSync(file)) return null;
+  try {
+    const db = openHistoryDatabase(file, true);
+    try {
+      if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'model_usage'").get()) return null;
+      const marks = routes.map(() => "?").join(", ");
+      const args = [provider, from, ...routes] as const;
+      const where = `provider = ? AND observed_at >= ? AND model_provider IN (${marks})`;
+      const totals = db.query<Omit<RouteActivity, "busiestMinute">, typeof args>(`
+        SELECT count(*) AS requests,
+          coalesce(sum(source_kind = 'rate-limited'), 0) AS rateLimited,
+          coalesce(sum(input_tokens), 0) AS input, coalesce(sum(output_tokens), 0) AS output,
+          coalesce(sum(cache_read_tokens), 0) AS cacheRead
+        FROM model_usage WHERE ${where}
+      `).get(...args);
+      if (!totals?.requests) return null;
+      const busiest = db.query<{ busiest: number }, typeof args>(`
+        SELECT max(n) AS busiest FROM (SELECT count(*) AS n FROM model_usage WHERE ${where} GROUP BY observed_at / 60000)
+      `).get(...args);
+      return { ...totals, busiestMinute: busiest?.busiest ?? 0 };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
   }
 }
 
@@ -1113,6 +1237,7 @@ export async function syncModelUsage(
         session_id = coalesce(model_usage.session_id, excluded.session_id),
         source_kind = CASE
           WHEN excluded.input_tokens IS NOT NULL THEN 'usage'
+          WHEN excluded.source_kind = 'rate-limited' THEN excluded.source_kind
           ELSE coalesce(model_usage.source_kind, excluded.source_kind)
         END,
         input_tokens = CASE

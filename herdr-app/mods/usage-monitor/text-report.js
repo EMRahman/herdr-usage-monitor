@@ -5,7 +5,7 @@
 // Pure: no Herdr imports, so `bun test` runs it. The bridge (usage-json.ts --text) feeds it.
 
 import { windowsContract } from "./contract.js";
-import { LIGHT_LABEL, heldResets, light, outlook, providerSuggestion, resetNote } from "./pace.js";
+import { LIGHT_LABEL, WINDOW_NAMES, heldResets, light, outlook, providerSuggestion, resetNote } from "./pace.js";
 import { duration, localTime, sampleStatus } from "./time.js";
 
 export const DEFAULT_WIDTH = 40;
@@ -16,12 +16,14 @@ const GRAPH_ROWS = 5;
 const GUTTER = 4; // "100|"
 
 const NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", cursor: "Cursor",
-  copilot: "GitHub Copilot", grok: "Grok", opencode: "OpenCode" };
+  copilot: "GitHub Copilot", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM" };
 const LIGHT_WORD = { untapped: "untapped", "on-pace": "on pace", tight: "tight" };
 
 const ORDER = ["claude", "codex", "antigravity"];
 // Antigravity's "Five Hour Limit Remaining" says more than a phone line has room for.
-const shortLabel = (label) => String(label).replace(/\s+limit remaining$/i, "");
+// A limit read through report.others is named by its kind ("day"), so it gets its word ("Daily").
+const shortLabel = (label) => WINDOW_NAMES[label] ?? String(label).replace(/\s+limit remaining$/i, "");
 const DAY = 86_400_000;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** "3:56 PM". */
@@ -126,11 +128,16 @@ export function statusLines(report, now, width) {
     const title = [providerName(base), pool.name, account].filter(Boolean).join(" · ");
     const plan = pool.plan ? ` (${pool.plan})` : "";
     lines.push("", ...wrap(`${title}${plan}`, width, "  "));
-    if (!pool.windows.length) {
-      const problem = (own.others ?? []).find((p) => p.id === base)?.problem;
+    const other = (own.others ?? []).find((p) => p.id === base);
+    if (!pool.windows.length && !other?.notes?.length) {
+      const problem = other?.problem;
       lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
     }
     for (const w of pool.windows) lines.push(...windowLines(w, width, now));
+    // Credits a provider in report.others reports beside its limits (a key's spend limit, say).
+    const credits = other?.credits;
+    if (credits?.balance) lines.push(...wrap(`${credits.label || "Credits"}: ${credits.balance}`, width - 2, "    ").map((l, i) => (i ? l : `  ${l}`)));
+    for (const note of other?.notes ?? []) lines.push(...wrap(`${note.label}: ${note.value}`, width - 2, "    ").map((l, i) => (i ? l : `  ${l}`)));
     // Antigravity's model groups share one account and its resets: list them once.
     const resetKey = `${base}\u0000${pool.account ?? ""}`;
     if (!seenResets.has(resetKey)) {
@@ -213,7 +220,9 @@ const rank = (id) => (ORDER.includes(id) ? ORDER.indexOf(id) : ORDER.length);
 export function textReport({ report, burndowns = [], now = Date.now(), width = DEFAULT_WIDTH, graph = true, provider } = {}) {
   const w = clampWidth(width);
   if (!report) return "Usage Monitor\n\nNo allowance readings yet. Open Herdr with Usage Monitor installed, or sign in to a supported CLI, then try again.";
-  const only = provider ? String(provider).toLowerCase() : null;
+  // Aliases: agy is Antigravity, Pi's allowance is its free OpenRouter requests, and nim is NVIDIA.
+  const asked = provider ? String(provider).toLowerCase() : null;
+  const only = ({ pi: "openrouter", nim: "nvidia" })[asked] ?? asked;
   const filtered = only ? {
     ...report,
     claude: only === "claude" ? report.claude : null,

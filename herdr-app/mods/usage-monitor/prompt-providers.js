@@ -2,6 +2,7 @@ export const PROMPT_PROVIDERS = {
   claude: "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
+  pi: "Pi",
 };
 
 /** @param {string} provider */

@@ -109,6 +109,8 @@ export interface GenericProvider {
   windows: Array<{ kind: string; scope: string | null; used_percent: number; resets_at: string | null; burn?: Burn }>;
   credits?: { label: string | null; balance: string | null; used_percent?: number | null } | null;
   resets?: { available: number; expires_at: string | null } | null;
+  /** Figures for a provider that reports no quota to count down (NVIDIA NIM), as label and value. */
+  notes?: Array<{ label: string; value: string }>;
   problem: string | null;
 }
 

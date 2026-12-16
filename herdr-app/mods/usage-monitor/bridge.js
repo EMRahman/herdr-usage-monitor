@@ -5,13 +5,13 @@ import { homedir as homedir4 } from "os";
 import { basename as basename3, join as join4 } from "path";
 
 // src/providers.ts
-import { Database } from "bun:sqlite";
-import { createHash } from "crypto";
+import { Database as Database2 } from "bun:sqlite";
+import { createHash as createHash2 } from "crypto";
 import {
-  closeSync,
-  existsSync,
+  closeSync as closeSync2,
+  existsSync as existsSync2,
   mkdtempSync,
-  openSync,
+  openSync as openSync2,
   readdirSync,
   readSync,
   realpathSync,
@@ -20,760 +20,15 @@ import {
   writeSync
 } from "fs";
 import { open } from "fs/promises";
-import { homedir, tmpdir } from "os";
-import { basename, dirname, join } from "path";
-var MAX_READ_BYTES = 1024 * 1024;
-var COMMAND_TIMEOUT_MS = 4000;
-var HTTP_TIMEOUT_MS = 3500;
-var USER_AGENT = "herdr-usage-monitor";
-var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
-var text = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
-var number = (value) => {
-  const parsed = typeof value === "string" && value.trim() ? Number(value) : value;
-  return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : null;
-};
-var percent = (value) => Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
-function resolveBinary(name) {
-  const found = Bun.which(name);
-  if (found)
-    return found;
-  const extraDirs = [
-    join(homedir(), ".local", "bin"),
-    "/opt/homebrew/bin",
-    "/usr/local/bin"
-  ];
-  for (const dir of extraDirs) {
-    const candidate = join(dir, name);
-    if (existsSync(candidate))
-      return candidate;
-  }
-  return null;
-}
-function siblingDirs(home, prefix) {
-  try {
-    return readdirSync(home, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix)).map((entry) => join(home, entry.name)).sort();
-  } catch {
-    return [];
-  }
-}
-function parseJson(source) {
-  if (source === null)
-    return null;
-  try {
-    return JSON.parse(source);
-  } catch {
-    return null;
-  }
-}
-function readText(path) {
-  let fd;
-  try {
-    fd = openSync(path, "r");
-    const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
-    let size = 0;
-    for (let read = 1;read > 0 && size <= MAX_READ_BYTES; size += read) {
-      read = readSync(fd, buffer, size, buffer.length - size, null);
-    }
-    return size > MAX_READ_BYTES ? null : buffer.toString("utf8", 0, size);
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined)
-      closeSync(fd);
-  }
-}
-async function readCapped(stream) {
-  if (!stream)
-    return "";
-  const reader = stream.getReader();
-  const chunks = [];
-  let size = 0;
-  try {
-    for (;; ) {
-      const { done, value } = await reader.read();
-      if (done)
-        break;
-      size += value.byteLength;
-      if (size > MAX_READ_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-function isoTime(value) {
-  const n = number(value);
-  if (n !== null && n > 0)
-    return new Date(n < 1000000000000 ? n * 1000 : n).toISOString();
-  const s = text(value);
-  if (!s)
-    return null;
-  const parsed = Date.parse(s);
-  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
-}
-function epochMs(value) {
-  const iso = isoTime(value);
-  return iso === null ? null : Date.parse(iso);
-}
-function jwtClaims(token) {
-  const payload = token.split(".")[1];
-  if (!payload)
-    return {};
-  try {
-    return record(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
-  } catch {
-    return {};
-  }
-}
-function jwtExpiry(token) {
-  const exp = number(jwtClaims(token)["exp"]);
-  return exp === null ? null : exp * 1000;
-}
-function kindOf(seconds, fallback) {
-  if (seconds === null || seconds <= 0)
-    return fallback;
-  if (seconds <= 6 * 3600)
-    return "session";
-  if (seconds <= 36 * 3600)
-    return "day";
-  if (seconds <= 8 * 86400)
-    return "week";
-  return "month";
-}
-var promptedServices = new Set;
-var xml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-var loginSessionJobs = 0;
-async function launchctl(args, timeoutMs = COMMAND_TIMEOUT_MS) {
-  const child = Bun.spawn(["launchctl", ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-  const timer = setTimeout(() => child.kill(), Math.max(50, timeoutMs));
-  try {
-    return await child.exited;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function readKeychainInLoginSession(service, account, timeoutMs) {
-  if (process.platform !== "darwin" || typeof process.getuid !== "function" || timeoutMs < 150)
-    return null;
-  const args = ["/usr/bin/security", "find-generic-password", "-s", service, ...account ? ["-a", account] : [], "-w"];
-  const domain = `gui/${process.getuid()}`;
-  const label = `dev.herdr.usage-monitor.keychain.${process.pid}.${Date.now()}.${++loginSessionJobs}`;
-  const dir = mkdtempSync(join(tmpdir(), "herdr-usage-keychain-"));
-  const fifo = join(dir, "out");
-  const plist = join(dir, "job.plist");
-  let pipe;
-  try {
-    if (Bun.spawnSync(["mkfifo", "-m", "600", fifo]).exitCode !== 0)
-      return null;
-    writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>Label</key><string>${xml(label)}</string><key>ProgramArguments</key><array>${args.map((a) => `<string>${xml(a)}</string>`).join("")}</array><key>StandardOutPath</key><string>${xml(fifo)}</string><key>StandardErrorPath</key><string>/dev/null</string><key>RunAtLoad</key><true/></dict></plist>
-`, { mode: 384 });
-    const handle = pipe = await open(fifo, "r+");
-    let gaveUp = false;
-    const giveUp = () => {
-      gaveUp = true;
-      try {
-        writeSync(handle.fd, `
-`);
-      } catch {}
-    };
-    const reading = (async () => {
-      const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
-      let size = 0;
-      let line = -1;
-      while (line === -1 && size <= MAX_READ_BYTES) {
-        const { bytesRead } = await handle.read(buffer, size, buffer.length - size, null);
-        if (bytesRead === 0)
-          break;
-        size += bytesRead;
-        line = buffer.subarray(0, size).indexOf(10);
-      }
-      return line === -1 ? null : buffer.toString("utf8", 0, line).trim();
-    })().catch(() => null);
-    const timer = setTimeout(giveUp, timeoutMs);
-    try {
-      if (await launchctl(["bootstrap", domain, plist], timeoutMs).catch(() => -1) !== 0)
-        giveUp();
-      const value = await reading;
-      return gaveUp || !value ? null : value;
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    return null;
-  } finally {
-    await launchctl(["bootout", `${domain}/${label}`], Math.min(500, timeoutMs)).catch(() => {
-      return;
-    });
-    await pipe?.close().catch(() => {
-      return;
-    });
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-async function readKeychain(service, account) {
-  if (process.platform !== "darwin")
-    return { status: "missing" };
-  if (promptedServices.has(service))
-    return { status: "locked" };
-  const child = Bun.spawn(["/usr/bin/security", "find-generic-password", "-s", service, ...account ? ["-a", account] : [], "-w"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill();
-  }, COMMAND_TIMEOUT_MS);
-  try {
-    const output = await readCapped(child.stdout);
-    if (output === null)
-      child.kill();
-    const code = await child.exited;
-    clearTimeout(timer);
-    if (output === null)
-      return { status: "missing" };
-    if (code === 0 && output.trim())
-      return { status: "found", value: output.trim() };
-    if (code === 44 && !timedOut)
-      return { status: "missing" };
-    if (code === 36 && !timedOut) {
-      const gui = await readKeychainInLoginSession(service, account, COMMAND_TIMEOUT_MS);
-      if (gui !== null)
-        return { status: "found", value: gui };
-    }
-    if (timedOut)
-      promptedServices.add(service);
-    return { status: "locked" };
-  } catch {
-    return { status: "missing" };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function runCommand(argv, timeoutMs = COMMAND_TIMEOUT_MS) {
-  const bin = resolveBinary(argv[0]);
-  if (!bin)
-    return null;
-  try {
-    const child = Bun.spawn([bin, ...argv.slice(1)], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-    const timer = setTimeout(() => child.kill(), timeoutMs);
-    try {
-      const output = await readCapped(child.stdout);
-      if (output === null)
-        child.kill();
-      const code = await child.exited;
-      return code === 0 && output !== null ? output.trim() : null;
-    } finally {
-      clearTimeout(timer);
-    }
-  } catch {
-    return null;
-  }
-}
-async function fromKeychain(service, accounts, parse) {
-  if (process.platform !== "darwin")
-    return null;
-  for (const account of accounts) {
-    const found = await readKeychain(service, account);
-    if (found.status === "locked")
-      return "locked";
-    if (found.status === "found") {
-      const signIn = parse(found.value);
-      if (signIn)
-        return signIn;
-    }
-  }
-  return null;
-}
-function keychainFound(result, source, account = null) {
-  if (result === null)
-    return [];
-  return [result === "locked" ? { source, locked: true, account } : { ...result, account: result.account ?? account, source }];
-}
-function keychainOrFile(keychain, file, source, account = null) {
-  const item = keychain && keychain !== "locked" ? keychain : null;
-  const fileIsLater = file != null && item != null && file.expiresAt != null && item.expiresAt != null && file.expiresAt > item.expiresAt;
-  if (item && !fileIsLater)
-    return keychainFound(item, source, account);
-  return file ? [{ ...file, account: file.account ?? account, source }] : keychainFound(keychain, source, account);
-}
-function unlockedSignIns(found) {
-  const now = Date.now();
-  const valid = found.filter((item) => !("locked" in item) && Boolean(item.token));
-  return valid.sort((a, b) => {
-    const aExpired = a.expiresAt !== null && a.expiresAt <= now ? 1 : 0;
-    const bExpired = b.expiresAt !== null && b.expiresAt <= now ? 1 : 0;
-    return aExpired - bExpired;
-  });
-}
-function claudeAccount(path) {
-  const oauth = record(record(parseJson(readText(path)))["oauthAccount"]);
-  const id = text(oauth["accountUuid"]);
-  return id ? { id, label: text(oauth["emailAddress"]), org: text(oauth["organizationUuid"]) } : null;
-}
-var CLAUDE_CODE_VERSION = "2.1.332";
-var VERSION = /^\d+\.\d+\.\d+$/;
-function claudeCodeVersion() {
-  const bin = resolveBinary("claude");
-  if (!bin)
-    return CLAUDE_CODE_VERSION;
-  try {
-    const real = realpathSync(bin);
-    for (const name of [basename(real), basename(dirname(real))]) {
-      if (VERSION.test(name))
-        return name;
-    }
-    const version = text(record(parseJson(readText(join(dirname(real), "package.json"))))["version"]);
-    if (version && VERSION.test(version))
-      return version;
-  } catch {}
-  return CLAUDE_CODE_VERSION;
-}
-function claudeSignIn(source) {
-  const oauth = record(record(parseJson(source))["claudeAiOauth"]);
-  const token = text(oauth["accessToken"]);
-  return token ? { token, expiresAt: number(oauth["expiresAt"]), plan: text(oauth["subscriptionType"]) } : null;
-}
-async function getClaudeSignIns() {
-  const home = homedir();
-  const user = process.env["USER"];
-  const homes = [{ source: "default", service: "Claude Code-credentials", dir: join(home, ".claude"), config: join(home, ".claude.json") }];
-  const extraDirs = [process.env["CLAUDE_CONFIG_DIR"], ...siblingDirs(home, ".claude-")].filter((d) => Boolean(d));
-  for (const dir of new Set(extraDirs)) {
-    const hash = createHash("sha256").update(dir).digest("hex").slice(0, 8);
-    homes.push({ source: dir, service: `Claude Code-credentials-${hash}`, dir, config: join(dir, ".claude.json") });
-  }
-  const found = await Promise.all(homes.map(async (h) => {
-    const account = claudeAccount(h.config);
-    const file = claudeSignIn(readText(join(h.dir, ".credentials.json")));
-    const keychain = await fromKeychain(h.service, user ? [user, undefined] : [undefined], claudeSignIn);
-    return keychainOrFile(keychain, file, h.source, account);
-  }));
-  return unlockedSignIns(found.flat());
-}
-function codexSignIn(source) {
-  const tokens = record(record(parseJson(source))["tokens"]);
-  const token = text(tokens["access_token"]);
-  if (!token)
-    return null;
-  const claims = jwtClaims(token);
-  const auth = record(claims["https://api.openai.com/auth"]);
-  const workspace = text(tokens["account_id"]) ?? text(auth["chatgpt_account_id"]);
-  const email = text(record(claims["https://api.openai.com/profile"])["email"]) ?? text(jwtClaims(text(tokens["id_token"]) ?? "")["email"]);
-  const user = text(auth["chatgpt_user_id"]) ?? text(auth["user_id"]);
-  const id = text(auth["chatgpt_account_user_id"]) ?? (user || workspace ? [user, workspace].filter(Boolean).join("__") : email);
-  return {
-    token,
-    expiresAt: jwtExpiry(token),
-    plan: text(auth["chatgpt_plan_type"]),
-    chatgptAccount: workspace,
-    account: id ? { id, label: email } : null
-  };
-}
-async function getCodexSignIns() {
-  const home = homedir();
-  const homes = [
-    process.env["CODEX_HOME"],
-    join(home, ".config", "codex"),
-    join(home, ".codex"),
-    ...siblingDirs(home, ".codex-")
-  ];
-  const found = [];
-  for (const dir of new Set(homes.filter((d) => Boolean(d)))) {
-    const signIn = codexSignIn(readText(join(dir, "auth.json")));
-    if (signIn)
-      found.push({ ...signIn, source: dir });
-  }
-  if (found.length > 0)
-    return unlockedSignIns(found);
-  return unlockedSignIns(keychainFound(await fromKeychain("Codex Auth", [undefined], codexSignIn), "keychain"));
-}
-function antigravitySignIn(value) {
-  if (value === null)
-    return null;
-  const encoded = value.startsWith("go-keyring-base64:") ? Buffer.from(value.slice("go-keyring-base64:".length), "base64").toString("utf8") : value;
-  const root = record(parseJson(encoded));
-  const token = record(root["token"]);
-  const access = text(token["access_token"]);
-  if (!access)
-    return null;
-  const idToken = text(root["id_token"]);
-  const claims = idToken ? jwtClaims(idToken) : {};
-  const email = text(claims["email"]);
-  const sub = text(claims["sub"]);
-  const account = sub || email ? { id: sub ?? email, label: email } : null;
-  return { token: access, expiresAt: epochMs(token["expiry"]), account };
-}
-async function getAntigravitySignIns() {
-  const home = homedir();
-  const dir = process.env["ANTIGRAVITY_APP_DATA_DIR"] || join(home, ".gemini", "antigravity-cli");
-  const file = antigravitySignIn(readText(join(dir, "antigravity-oauth-token")));
-  const keychain = await fromKeychain("gemini", ["antigravity"], antigravitySignIn);
-  return unlockedSignIns(keychainOrFile(keychain, file, "keychain"));
-}
-function cursorDatabase(home) {
-  return process.platform === "darwin" ? join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb") : join(process.env["XDG_CONFIG_HOME"] || join(home, ".config"), "Cursor", "User", "globalStorage", "state.vscdb");
-}
-function cursorAccount(token, email) {
-  const id = text(jwtClaims(token)["sub"]);
-  return id ? { id, label: email } : null;
-}
-function cursorAppSignIn(path) {
-  if (!existsSync(path))
-    return null;
-  let db;
-  try {
-    db = new Database(path, { readonly: true });
-    const value = (key) => text(db.query("SELECT value FROM ItemTable WHERE key = ? AND length(value) <= ?").get(key, MAX_READ_BYTES)?.value);
-    const token = value("cursorAuth/accessToken");
-    return token ? {
-      token,
-      expiresAt: jwtExpiry(token),
-      plan: value("cursorAuth/stripeMembershipType"),
-      account: cursorAccount(token, value("cursorAuth/cachedEmail"))
-    } : null;
-  } catch {
-    return null;
-  } finally {
-    db?.close();
-  }
-}
-async function fetchCursorProviders() {
-  const home = homedir();
-  const app = cursorAppSignIn(cursorDatabase(home));
-  const cliEmail = text(record(record(parseJson(readText(join(home, ".cursor", "cli-config.json"))))["authInfo"])["email"]);
-  const cli = await fromKeychain("cursor-access-token", [undefined], (value) => {
-    const token = text(value);
-    return token ? { token, expiresAt: jwtExpiry(token), account: cursorAccount(token, cliEmail) } : null;
-  });
-  let found;
-  if (!app)
-    found = keychainFound(cli, "cli");
-  else if (!cli || cli === "locked")
-    found = [{ ...app, source: "app" }];
-  else if (app.account?.id !== cli.account?.id)
-    found = [{ ...app, source: "app" }, { ...cli, source: "cli" }];
-  else {
-    found = (cli.expiresAt ?? 0) > (app.expiresAt ?? 0) ? [{ ...cli, plan: app.plan ?? null, account: app.account, source: "cli" }] : [{ ...app, source: "app" }];
-  }
-  const results = [];
-  for (const item of unlockedSignIns(found)) {
-    if (item.expiresAt !== null && item.expiresAt <= Date.now()) {
-      results.push({
-        id: "cursor",
-        account: item.account?.label ?? "",
-        plan: item.plan ?? null,
-        windows: [],
-        problem: "expired"
-      });
-      continue;
-    }
-    try {
-      const res = await fetch("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${item.token}`,
-          "content-type": "application/json",
-          "connect-protocol-version": "1",
-          "user-agent": USER_AGENT
-        },
-        body: "{}",
-        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
-      });
-      if (res.status === 401 || res.status === 403) {
-        results.push({ id: "cursor", account: item.account?.label ?? "", plan: item.plan ?? null, windows: [], problem: "expired" });
-        continue;
-      }
-      if (!res.ok)
-        continue;
-      const body = record(await res.json());
-      const plan = record(body["planUsage"]);
-      const limit = number(plan["limit"]);
-      const remaining = number(plan["remaining"]);
-      const used = number(plan["totalPercentUsed"]) ?? (limit && remaining !== null ? (limit - remaining) / limit * 100 : null);
-      const resetsAt = isoTime(body["billingCycleEnd"]);
-      const windows = [
-        [used, null],
-        [number(plan["autoPercentUsed"]), "Cursor models"],
-        [number(plan["apiPercentUsed"]), "Other models"]
-      ].filter((entry) => entry[0] !== null).map(([share, scope]) => ({ kind: "month", scope, used_percent: percent(share), resets_at: resetsAt }));
-      const onDemandLimit = number(plan["onDemandLimit"]);
-      const onDemandUsed = number(plan["onDemandUsed"]);
-      const bonusCredits = number(body["bonusCredits"]) ?? number(body["credits"]);
-      let credits = null;
-      if (onDemandLimit !== null && onDemandLimit > 0) {
-        const usedPct = onDemandUsed !== null ? percent(onDemandUsed / onDemandLimit * 100) : null;
-        credits = {
-          label: "Extra usage",
-          balance: onDemandUsed !== null ? `$${(onDemandUsed / 100).toFixed(2)} / $${(onDemandLimit / 100).toFixed(2)}` : `$${(onDemandLimit / 100).toFixed(2)}`,
-          used_percent: usedPct
-        };
-      } else if (bonusCredits !== null && bonusCredits > 0) {
-        credits = { label: "Credits", balance: `${bonusCredits} credits`, used_percent: null };
-      }
-      results.push({
-        id: "cursor",
-        account: item.account?.label ?? "",
-        plan: item.plan ?? null,
-        windows,
-        credits,
-        problem: null
-      });
-    } catch {}
-  }
-  return results;
-}
-function copilotFileTokens(source) {
-  return Object.entries(record(parseJson(source))).flatMap(([host, entry]) => {
-    const token = host.startsWith("github.com") ? text(record(entry)["oauth_token"]) : null;
-    return token ? [{ token, login: text(record(entry)["user"]), editor: true }] : [];
-  });
-}
-async function ghTokens() {
-  const rawStatus = await runCommand(["gh", "auth", "status", "--hostname", "github.com", "--json", "hosts"], 2500);
-  const accounts = record(record(parseJson(rawStatus))["hosts"])["github.com"];
-  if (!Array.isArray(accounts)) {
-    const token = text(await runCommand(["gh", "auth", "token", "--hostname", "github.com"], 2000));
-    return token ? [{ token, login: null, editor: false }] : [];
-  }
-  const tokens = await Promise.all(accounts.map(async (entry) => {
-    const account = record(entry);
-    const login = text(account["login"]);
-    if (!login || account["state"] !== "success")
-      return null;
-    const fromEnv = ["GH_TOKEN", "GITHUB_TOKEN"].includes(text(account["tokenSource"]) ?? "");
-    const token = text(await runCommand(["gh", "auth", "token", "--hostname", "github.com", ...fromEnv ? [] : ["--user", login]], 2000));
-    return token ? { token, login, editor: false } : null;
-  }));
-  return tokens.filter((t) => t !== null);
-}
-function copilotWindow(value, scope, resetsAt) {
-  const quota = record(value);
-  const entitlement = number(quota["entitlement"]);
-  const left = number(quota["percent_remaining"]);
-  if (quota["unlimited"] === true || entitlement === null || entitlement <= 0 || left === null)
-    return null;
-  return { kind: "month", scope, used_percent: percent(100 - left), resets_at: resetsAt };
-}
-async function fetchCopilotProviders() {
-  const home = homedir();
-  const dir = join(process.env["XDG_CONFIG_HOME"] || join(home, ".config"), "github-copilot");
-  const tokens = [
-    ...copilotFileTokens(readText(join(dir, "apps.json"))),
-    ...copilotFileTokens(readText(join(dir, "hosts.json"))),
-    ...await ghTokens()
-  ];
-  if (tokens.length === 0)
-    return [];
-  const editorAccounts = tokens.flatMap(({ login, editor }) => editor && login ? [login.toLowerCase()] : []);
-  const accounts = new Map;
-  const seen = new Set;
-  let unknown = 0;
-  for (const { token, login, editor } of tokens) {
-    if (seen.has(token))
-      continue;
-    seen.add(token);
-    const id = login?.toLowerCase() ?? `#${++unknown}`;
-    const acc = accounts.get(id) ?? { login, tokens: [], editor: false };
-    acc.tokens.push(token);
-    acc.editor ||= editor;
-    accounts.set(id, acc);
-  }
-  const results = [];
-  for (const [, { login, tokens: accountTokens, editor }] of accounts) {
-    let body = null;
-    let expired = false;
-    for (const token of accountTokens) {
-      try {
-        const res = await fetch("https://api.github.com/copilot_internal/user", {
-          headers: {
-            authorization: `token ${token}`,
-            accept: "application/json",
-            "user-agent": "GitHubCopilotChat/0.26.7",
-            "editor-version": "vscode/1.96.2",
-            "editor-plugin-version": "copilot-chat/0.26.7",
-            "x-github-api-version": "2025-04-01"
-          },
-          signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
-        });
-        if (res.status === 404)
-          continue;
-        if (res.status === 401 || res.status === 403) {
-          expired = true;
-          continue;
-        }
-        if (!res.ok)
-          break;
-        body = record(await res.json());
-        break;
-      } catch {}
-    }
-    if (!body) {
-      if (expired && editor) {
-        results.push({ id: "copilot", account: login ?? "", plan: null, windows: [], problem: "expired" });
-      }
-      continue;
-    }
-    const resetsAt = isoTime(body["quota_reset_date"]);
-    const snapshots = record(body["quota_snapshots"]);
-    const windows = [
-      copilotWindow(snapshots["premium_interactions"], "Premium", resetsAt),
-      copilotWindow(snapshots["chat"], "Chat", resetsAt),
-      copilotWindow(snapshots["completions"], "Completions", resetsAt)
-    ].filter((w) => w !== null);
-    const left = record(body["limited_user_quotas"]);
-    const monthly = record(body["monthly_quotas"]);
-    for (const [key, scope] of [
-      ["chat", "Chat"],
-      ["completions", "Completions"]
-    ]) {
-      const total = number(monthly[key]);
-      const remaining = number(left[key]);
-      if (total && total > 0 && remaining !== null && !windows.some((w) => w.scope === scope)) {
-        windows.push({
-          kind: "month",
-          scope,
-          used_percent: percent((total - remaining) / total * 100),
-          resets_at: isoTime(body["limited_user_reset_date"]) ?? resetsAt
-        });
-      }
-    }
-    const plan = text(body["access_type_sku"])?.includes("free") ? "free" : text(body["copilot_plan"]);
-    const resolvedLogin = text(body["login"]) ?? login;
-    const isEditorAccount = resolvedLogin !== null && editorAccounts.includes(resolvedLogin.toLowerCase());
-    if (plan === "free" && !editor && !isEditorAccount)
-      continue;
-    results.push({
-      id: "copilot",
-      account: resolvedLogin ?? "",
-      plan,
-      windows,
-      problem: null
-    });
-  }
-  return results;
-}
-var GROK_PERIOD_KINDS = {
-  USAGE_PERIOD_TYPE_DAILY: "day",
-  USAGE_PERIOD_TYPE_WEEKLY: "week",
-  USAGE_PERIOD_TYPE_MONTHLY: "month"
-};
-async function fetchGrokProviders() {
-  const home = homedir();
-  const entries = Object.entries(record(parseJson(readText(join(home, ".grok", "auth.json")))));
-  if (entries.length === 0)
-    return [];
-  const results = [];
-  for (const [, raw] of entries) {
-    const val = record(raw);
-    const token = text(val["key"]);
-    if (!token)
-      continue;
-    const email = text(val["email"]) ?? "";
-    const exp = epochMs(val["expires_at"] ?? val["expires"]);
-    if (exp !== null && exp <= Date.now()) {
-      results.push({ id: "grok", account: email, plan: null, windows: [], problem: "expired" });
-      continue;
-    }
-    try {
-      const res = await fetch("https://cli-chat-proxy.grok.com/v1/billing?format=credits", {
-        headers: {
-          authorization: `Bearer ${token}`,
-          "x-xai-token-auth": "xai-grok-cli",
-          accept: "application/json",
-          "user-agent": USER_AGENT
-        },
-        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
-      });
-      if (res.status === 401 || res.status === 403) {
-        results.push({ id: "grok", account: email, plan: null, windows: [], problem: "expired" });
-        continue;
-      }
-      if (!res.ok)
-        continue;
-      const body = record(await res.json());
-      const config = record(body["config"]);
-      const period = record(config["currentPeriod"]);
-      const stated = number(config["creditUsagePercent"]);
-      const knownKind = GROK_PERIOD_KINDS[text(period["type"]) ?? ""];
-      if (stated === null && knownKind === undefined)
-        continue;
-      const start = epochMs(period["start"]);
-      const end = epochMs(period["end"]);
-      const kind = knownKind ?? kindOf(start !== null && end !== null ? (end - start) / 1000 : null, "month");
-      results.push({
-        id: "grok",
-        account: email,
-        plan: null,
-        windows: [{ kind, scope: null, used_percent: percent(stated ?? 0), resets_at: isoTime(period["end"]) }],
-        problem: null
-      });
-    } catch {}
-  }
-  return results;
-}
-async function fetchOpencodeProviders() {
-  const home = homedir();
-  const dir = join(process.env["XDG_DATA_HOME"] || join(home, ".local", "share"), "opencode");
-  const root = record(parseJson(readText(join(dir, "auth.json"))));
-  let token = null;
-  for (const provider of ["opencode-go", "opencode"]) {
-    const entry = record(root[provider]);
-    if (entry["type"] === "api") {
-      token = text(entry["key"]);
-      if (token)
-        break;
-    }
-  }
-  if (!token)
-    token = text(process.env["OPENCODE_API_KEY"]);
-  if (!token)
-    return [];
-  try {
-    const res = await fetch("https://opencode.ai/zen/go/v1/usage", {
-      headers: { authorization: `Bearer ${token}`, accept: "application/json", "user-agent": USER_AGENT },
-      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
-    });
-    if (res.status === 403 || !res.ok)
-      return [];
-    const body = record(await res.json());
-    const usage = record(body["usage"]);
-    const windows = [];
-    for (const [key, kind] of [
-      ["rolling", "session"],
-      ["weekly", "week"],
-      ["monthly", "month"]
-    ]) {
-      const w = record(usage[key]);
-      const p = number(w["percent"]);
-      if (p !== null) {
-        windows.push({ kind, scope: null, used_percent: percent(p), resets_at: isoTime(w["resetsAt"]) });
-      }
-    }
-    return [{ id: "opencode", account: "", plan: text(body["plan"]) ?? "Go", windows, problem: null }];
-  } catch {
-    return [];
-  }
-}
-async function fetchOtherProviders() {
-  const [cursor, copilot, grok, opencode] = await Promise.all([
-    fetchCursorProviders(),
-    fetchCopilotProviders(),
-    fetchGrokProviders(),
-    fetchOpencodeProviders()
-  ]);
-  return [...cursor, ...copilot, ...grok, ...opencode];
-}
+import { homedir as homedir3, tmpdir } from "os";
+import { basename as basename2, dirname as dirname3, join as join3 } from "path";
 
 // src/history/model-usage.ts
-import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync2 } from "fs";
+import { createHash } from "crypto";
+import { existsSync } from "fs";
 import { readdir, stat } from "fs/promises";
-import { homedir as homedir3 } from "os";
-import { basename as basename2, dirname as dirname3, join as join3, resolve } from "path";
+import { homedir as homedir2 } from "os";
+import { basename, dirname as dirname2, join as join2, resolve } from "path";
 
 // herdr-app/mods/usage-monitor/prompt-providers.js
 var words = (name) => name.toLowerCase().match(/[a-z0-9]+/g) ?? [];
@@ -800,16 +55,16 @@ function quotaModelFilter(provider, group, bucket) {
 }
 
 // src/history/db.ts
-import { Database as Database2 } from "bun:sqlite";
-import { closeSync as closeSync2, mkdirSync, openSync as openSync2 } from "fs";
-import { homedir as homedir2 } from "os";
-import { dirname as dirname2, join as join2 } from "path";
+import { Database } from "bun:sqlite";
+import { closeSync, mkdirSync, openSync } from "fs";
+import { homedir } from "os";
+import { dirname, join } from "path";
 var SCHEMA_VERSION = 2;
 function historyFile() {
   if (process.env.HERDR_USAGE_HISTORY_FILE)
     return process.env.HERDR_USAGE_HISTORY_FILE;
-  const data = process.env.XDG_DATA_HOME || join2(homedir2(), ".local", "share");
-  return join2(data, "herdr-usage-monitor", "history.sqlite");
+  const data = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+  return join(data, "herdr-usage-monitor", "history.sqlite");
 }
 function tableColumns(db, table) {
   const rows = db.query(`PRAGMA table_info(${table})`).all();
@@ -902,10 +157,10 @@ function enableWal(db) {
 var schemaVersion = (db) => db.query("PRAGMA user_version").get()?.user_version ?? 0;
 function openHistoryDatabase(file, readonly = false) {
   if (!readonly) {
-    mkdirSync(dirname2(file), { recursive: true, mode: 448 });
-    closeSync2(openSync2(file, "a", 384));
+    mkdirSync(dirname(file), { recursive: true, mode: 448 });
+    closeSync(openSync(file, "a", 384));
   }
-  const db = new Database2(file, readonly ? { readonly: true } : { readwrite: true });
+  const db = new Database(file, readonly ? { readonly: true } : { readwrite: true });
   try {
     db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     if (!readonly) {
@@ -934,21 +189,23 @@ var CODEX_TWIN_WINDOW_MS = 5 * 60000;
 var MAX_CODEX_TURNS = 64;
 var MAX_CODEX_RESPONSE_KEYS = 64;
 function localLogs() {
-  const codex = process.env.CODEX_HOME || join3(homedir3(), ".codex");
-  const claude = process.env.CLAUDE_CONFIG_DIR || join3(homedir3(), ".claude");
-  const antigravity = process.env.ANTIGRAVITY_APP_DATA_DIR || join3(homedir3(), ".gemini", "antigravity-cli");
+  const codex = process.env.CODEX_HOME || join2(homedir2(), ".codex");
+  const claude = process.env.CLAUDE_CONFIG_DIR || join2(homedir2(), ".claude");
+  const antigravity = process.env.ANTIGRAVITY_APP_DATA_DIR || join2(homedir2(), ".gemini", "antigravity-cli");
   const roots = [
-    { provider: "codex", path: join3(codex, "sessions") },
-    { provider: "codex", path: join3(codex, "archived_sessions") },
-    { provider: "claude", path: join3(claude, "projects") },
-    { provider: "antigravity", path: join3(antigravity, "brain") }
+    { provider: "codex", path: join2(codex, "sessions") },
+    { provider: "codex", path: join2(codex, "archived_sessions") },
+    { provider: "claude", path: join2(claude, "projects") },
+    { provider: "antigravity", path: join2(antigravity, "brain") }
   ];
   if (!process.env.ANTIGRAVITY_APP_DATA_DIR) {
-    roots.push({ provider: "antigravity", path: join3(homedir3(), ".gemini", "antigravity", "brain") });
+    roots.push({ provider: "antigravity", path: join2(homedir2(), ".gemini", "antigravity", "brain") });
   }
+  const pi = process.env.PI_CODING_AGENT_DIR || join2(homedir2(), ".pi", "agent");
+  roots.push({ provider: "pi", path: process.env.PI_CODING_AGENT_SESSION_DIR || join2(pi, "sessions") });
   return roots;
 }
-var hash = (value) => createHash2("sha256").update(value).digest("hex");
+var hash = (value) => createHash("sha256").update(value).digest("hex");
 var shortHash = (value) => hash(value).slice(0, 16);
 var object = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 var label = (value) => typeof value === "string" && /^[a-z0-9][a-z0-9._:@/+\-]{0,199}$/i.test(value) ? value : null;
@@ -1069,11 +326,52 @@ function parseClaudeLine(line, cutoff, logId) {
     tokens
   };
 }
+function parsePiLine(line, cutoff, logId) {
+  if (!/"role"\s*:\s*"assistant"/.test(line))
+    return;
+  let event;
+  try {
+    event = object(JSON.parse(line));
+  } catch {
+    return;
+  }
+  const message = object(event?.message);
+  if (event?.type !== "message" || message?.role !== "assistant")
+    return;
+  const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+  if (!Number.isFinite(at) || at < cutoff)
+    return;
+  const id = label(event.id);
+  const modelId = typeof message.model === "string" ? message.model.replace(/^~/, "") : "";
+  const route = label(message.provider);
+  const model = label(route && modelId ? `${route}/${modelId}` : modelId);
+  if (!id || !model)
+    return;
+  const rateLimited = message.stopReason === "error" && /^\s*429\b/.test(nonEmptyString(message.errorMessage));
+  const usage = object(message.usage);
+  const tokens = hasFiniteTokenField(usage, ["input", "output", "cacheRead", "cacheWrite"]) && usage ? {
+    input: toNonNegInt(usage.input),
+    output: toNonNegInt(usage.output),
+    cacheRead: toNonNegInt(usage.cacheRead),
+    cacheWrite: toNonNegInt(usage.cacheWrite),
+    reasoning: toNonNegInt(usage.reasoning)
+  } : null;
+  return {
+    id: hash(`${logId}:${id}`),
+    at,
+    model,
+    effort: label(message.thinkingLevel),
+    modelProvider: route ?? inferModelProvider(modelId, "unknown"),
+    sessionId: shortHash(`pi:${logId}`),
+    sourceKind: tokens && hasAnyTokens(tokens) ? "usage" : rateLimited ? "rate-limited" : "turn",
+    tokens: tokens && hasAnyTokens(tokens) ? tokens : null
+  };
+}
 function antigravityConversationId(filePath, logId) {
-  const logsDir = dirname3(filePath);
-  const sysDir = dirname3(logsDir);
-  if (basename2(logsDir) === "logs" && basename2(sysDir) === ".system_generated") {
-    const conv = basename2(dirname3(sysDir));
+  const logsDir = dirname2(filePath);
+  const sysDir = dirname2(logsDir);
+  if (basename(logsDir) === "logs" && basename(sysDir) === ".system_generated") {
+    const conv = basename(dirname2(sysDir));
     if (conv)
       return conv;
   }
@@ -1442,7 +740,7 @@ async function readLog(path, start, end, provider, cutoff, logId, codexState, ob
     let lineStart = 0;
     for (let newline = bytes.indexOf(10);newline >= 0; newline = bytes.indexOf(10, lineStart)) {
       const line = bytes.toString("utf8", lineStart, newline);
-      const entry = provider === "codex" ? parseCodexLine(line, cutoff, logId, codexState) : provider === "claude" ? parseClaudeLine(line, cutoff, logId) : parseAntigravityLine(line, cutoff, logId, convId);
+      const entry = provider === "codex" ? parseCodexLine(line, cutoff, logId, codexState) : provider === "claude" ? parseClaudeLine(line, cutoff, logId) : provider === "pi" ? parsePiLine(line, cutoff, logId) : parseAntigravityLine(line, cutoff, logId, convId);
       if (observe) {
         if (!observe(line, entry))
           return { usage, offset, interrupted: true };
@@ -1469,13 +767,13 @@ async function logFiles({ provider, path }) {
     const logs = [];
     for (const entry of entries) {
       if (entry.isFile() && entry.name === "transcript.jsonl")
-        logs.push(join3(entry.parentPath, entry.name));
+        logs.push(join2(entry.parentPath, entry.name));
       else if (entry.isDirectory())
-        logs.push(join3(entry.parentPath, entry.name, ".system_generated", "logs", "transcript.jsonl"));
+        logs.push(join2(entry.parentPath, entry.name, ".system_generated", "logs", "transcript.jsonl"));
     }
     return logs;
   }
-  return entries.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map((entry) => join3(entry.parentPath, entry.name));
+  return entries.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map((entry) => join2(entry.parentPath, entry.name));
 }
 function parsePromptEvent(line) {
   try {
@@ -1625,6 +923,27 @@ function claudePromptObserver(logId, record) {
     return prompt;
   };
 }
+function piPromptObserver(logId, record) {
+  let active;
+  return (line, entry) => {
+    if (entry)
+      return active;
+    if (!/"role"\s*:\s*"user"/.test(line))
+      return;
+    const event = parsePromptEvent(line);
+    const message = object(event?.message);
+    if (event?.type !== "message" || message?.role !== "user")
+      return;
+    const content = message.content;
+    const text = Array.isArray(content) ? content.flatMap((item) => {
+      const part = object(item);
+      return part?.type === "text" ? [nonEmptyString(part.text)] : [];
+    }).join(`
+`).trim() : nonEmptyString(content);
+    const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+    active = record(`${logId}:${nonEmptyString(event.id) || `${at}:${hash(text)}`}`, at, text);
+  };
+}
 function antigravityPromptObserver(conversationId, record) {
   let active;
   return (line, entry) => {
@@ -1659,7 +978,7 @@ async function readPrompts({ from, to, mode, provider: providerFilter = "all", g
   });
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to)
     return result();
-  const database = mode === "usage" && existsSync2(file) ? openHistoryDatabase(file, true) : null;
+  const database = mode === "usage" && existsSync(file) ? openHistoryDatabase(file, true) : null;
   try {
     const hasTokens = database?.query("PRAGMA table_info(model_usage)").all().some(({ name }) => name === "input_tokens");
     if (mode === "usage" && !hasTokens)
@@ -1724,7 +1043,7 @@ async function readPrompts({ from, to, mode, provider: providerFilter = "all", g
         prompts.set(key, prompt);
         return prompt;
       };
-      const observe = provider === "codex" ? codexPromptObserver(state, id, record) : provider === "claude" ? claudePromptObserver(id, record) : antigravityPromptObserver(antigravityConversationId(path, id), record);
+      const observe = provider === "codex" ? codexPromptObserver(state, id, record) : provider === "claude" ? claudePromptObserver(id, record) : provider === "pi" ? piPromptObserver(id, record) : antigravityPromptObserver(antigravityConversationId(path, id), record);
       try {
         const cutoff = mode === "burndown" ? -Infinity : from;
         const { interrupted } = await readLog(path, 0, info.size, provider, cutoff, id, state, (line, entry) => {
@@ -1776,7 +1095,7 @@ async function readPrompts({ from, to, mode, provider: providerFilter = "all", g
   }
 }
 function readModelUsage(from, through, file = historyFile()) {
-  if (from > through || !existsSync2(file))
+  if (from > through || !existsSync(file))
     return [];
   const db = openHistoryDatabase(file, true);
   try {
@@ -1790,8 +1109,39 @@ function readModelUsage(from, through, file = historyFile()) {
     db.close();
   }
 }
+function routeActivity(provider, routes, from, file = historyFile()) {
+  if (!routes.length || !existsSync(file))
+    return null;
+  try {
+    const db = openHistoryDatabase(file, true);
+    try {
+      if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'model_usage'").get())
+        return null;
+      const marks = routes.map(() => "?").join(", ");
+      const args = [provider, from, ...routes];
+      const where = `provider = ? AND observed_at >= ? AND model_provider IN (${marks})`;
+      const totals = db.query(`
+        SELECT count(*) AS requests,
+          coalesce(sum(source_kind = 'rate-limited'), 0) AS rateLimited,
+          coalesce(sum(input_tokens), 0) AS input, coalesce(sum(output_tokens), 0) AS output,
+          coalesce(sum(cache_read_tokens), 0) AS cacheRead
+        FROM model_usage WHERE ${where}
+      `).get(...args);
+      if (!totals?.requests)
+        return null;
+      const busiest = db.query(`
+        SELECT max(n) AS busiest FROM (SELECT count(*) AS n FROM model_usage WHERE ${where} GROUP BY observed_at / 60000)
+      `).get(...args);
+      return { ...totals, busiestMinute: busiest?.busiest ?? 0 };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
 function latestModelActivity(file = historyFile()) {
-  if (!existsSync2(file))
+  if (!existsSync(file))
     return {};
   try {
     const db = openHistoryDatabase(file, true);
@@ -1836,6 +1186,7 @@ async function syncModelUsage(file = historyFile(), roots = localLogs(), now = D
         session_id = coalesce(model_usage.session_id, excluded.session_id),
         source_kind = CASE
           WHEN excluded.input_tokens IS NOT NULL THEN 'usage'
+          WHEN excluded.source_kind = 'rate-limited' THEN excluded.source_kind
           ELSE coalesce(model_usage.source_kind, excluded.source_kind)
         END,
         input_tokens = CASE
@@ -1951,6 +1302,871 @@ async function syncModelUsage(file = historyFile(), roots = localLogs(), now = D
   } finally {
     db.close();
   }
+}
+
+// src/providers.ts
+var MAX_READ_BYTES = 1024 * 1024;
+var COMMAND_TIMEOUT_MS = 4000;
+var HTTP_TIMEOUT_MS = 3500;
+var USER_AGENT = "herdr-usage-monitor";
+var record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+var text = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
+var number = (value) => {
+  const parsed = typeof value === "string" && value.trim() ? Number(value) : value;
+  return typeof parsed === "number" && Number.isFinite(parsed) ? parsed : null;
+};
+var percent = (value) => Math.round(Math.min(100, Math.max(0, value)) * 10) / 10;
+function resolveBinary(name) {
+  const found = Bun.which(name);
+  if (found)
+    return found;
+  const extraDirs = [
+    join3(homedir3(), ".local", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin"
+  ];
+  for (const dir of extraDirs) {
+    const candidate = join3(dir, name);
+    if (existsSync2(candidate))
+      return candidate;
+  }
+  return null;
+}
+function siblingDirs(home, prefix) {
+  try {
+    return readdirSync(home, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix)).map((entry) => join3(home, entry.name)).sort();
+  } catch {
+    return [];
+  }
+}
+function parseJson(source) {
+  if (source === null)
+    return null;
+  try {
+    return JSON.parse(source);
+  } catch {
+    return null;
+  }
+}
+function readText(path) {
+  let fd;
+  try {
+    fd = openSync2(path, "r");
+    const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
+    let size = 0;
+    for (let read = 1;read > 0 && size <= MAX_READ_BYTES; size += read) {
+      read = readSync(fd, buffer, size, buffer.length - size, null);
+    }
+    return size > MAX_READ_BYTES ? null : buffer.toString("utf8", 0, size);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined)
+      closeSync2(fd);
+  }
+}
+async function readCapped(stream) {
+  if (!stream)
+    return "";
+  const reader = stream.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;; ) {
+      const { done, value } = await reader.read();
+      if (done)
+        break;
+      size += value.byteLength;
+      if (size > MAX_READ_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+function isoTime(value) {
+  const n = number(value);
+  if (n !== null && n > 0)
+    return new Date(n < 1000000000000 ? n * 1000 : n).toISOString();
+  const s = text(value);
+  if (!s)
+    return null;
+  const parsed = Date.parse(s);
+  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+}
+function epochMs(value) {
+  const iso = isoTime(value);
+  return iso === null ? null : Date.parse(iso);
+}
+function jwtClaims(token) {
+  const payload = token.split(".")[1];
+  if (!payload)
+    return {};
+  try {
+    return record(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
+  } catch {
+    return {};
+  }
+}
+function jwtExpiry(token) {
+  const exp = number(jwtClaims(token)["exp"]);
+  return exp === null ? null : exp * 1000;
+}
+function kindOf(seconds, fallback) {
+  if (seconds === null || seconds <= 0)
+    return fallback;
+  if (seconds <= 6 * 3600)
+    return "session";
+  if (seconds <= 36 * 3600)
+    return "day";
+  if (seconds <= 8 * 86400)
+    return "week";
+  return "month";
+}
+var promptedServices = new Set;
+var xml = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+var loginSessionJobs = 0;
+async function launchctl(args, timeoutMs = COMMAND_TIMEOUT_MS) {
+  const child = Bun.spawn(["launchctl", ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  const timer = setTimeout(() => child.kill(), Math.max(50, timeoutMs));
+  try {
+    return await child.exited;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function readKeychainInLoginSession(service, account, timeoutMs) {
+  if (process.platform !== "darwin" || typeof process.getuid !== "function" || timeoutMs < 150)
+    return null;
+  const args = ["/usr/bin/security", "find-generic-password", "-s", service, ...account ? ["-a", account] : [], "-w"];
+  const domain = `gui/${process.getuid()}`;
+  const label = `dev.herdr.usage-monitor.keychain.${process.pid}.${Date.now()}.${++loginSessionJobs}`;
+  const dir = mkdtempSync(join3(tmpdir(), "herdr-usage-keychain-"));
+  const fifo = join3(dir, "out");
+  const plist = join3(dir, "job.plist");
+  let pipe;
+  try {
+    if (Bun.spawnSync(["mkfifo", "-m", "600", fifo]).exitCode !== 0)
+      return null;
+    writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>${xml(label)}</string><key>ProgramArguments</key><array>${args.map((a) => `<string>${xml(a)}</string>`).join("")}</array><key>StandardOutPath</key><string>${xml(fifo)}</string><key>StandardErrorPath</key><string>/dev/null</string><key>RunAtLoad</key><true/></dict></plist>
+`, { mode: 384 });
+    const handle = pipe = await open(fifo, "r+");
+    let gaveUp = false;
+    const giveUp = () => {
+      gaveUp = true;
+      try {
+        writeSync(handle.fd, `
+`);
+      } catch {}
+    };
+    const reading = (async () => {
+      const buffer = Buffer.alloc(MAX_READ_BYTES + 1);
+      let size = 0;
+      let line = -1;
+      while (line === -1 && size <= MAX_READ_BYTES) {
+        const { bytesRead } = await handle.read(buffer, size, buffer.length - size, null);
+        if (bytesRead === 0)
+          break;
+        size += bytesRead;
+        line = buffer.subarray(0, size).indexOf(10);
+      }
+      return line === -1 ? null : buffer.toString("utf8", 0, line).trim();
+    })().catch(() => null);
+    const timer = setTimeout(giveUp, timeoutMs);
+    try {
+      if (await launchctl(["bootstrap", domain, plist], timeoutMs).catch(() => -1) !== 0)
+        giveUp();
+      const value = await reading;
+      return gaveUp || !value ? null : value;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  } finally {
+    await launchctl(["bootout", `${domain}/${label}`], Math.min(500, timeoutMs)).catch(() => {
+      return;
+    });
+    await pipe?.close().catch(() => {
+      return;
+    });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+async function readKeychain(service, account) {
+  if (process.platform !== "darwin")
+    return { status: "missing" };
+  if (promptedServices.has(service))
+    return { status: "locked" };
+  const child = Bun.spawn(["/usr/bin/security", "find-generic-password", "-s", service, ...account ? ["-a", account] : [], "-w"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill();
+  }, COMMAND_TIMEOUT_MS);
+  try {
+    const output = await readCapped(child.stdout);
+    if (output === null)
+      child.kill();
+    const code = await child.exited;
+    clearTimeout(timer);
+    if (output === null)
+      return { status: "missing" };
+    if (code === 0 && output.trim())
+      return { status: "found", value: output.trim() };
+    if (code === 44 && !timedOut)
+      return { status: "missing" };
+    if (code === 36 && !timedOut) {
+      const gui = await readKeychainInLoginSession(service, account, COMMAND_TIMEOUT_MS);
+      if (gui !== null)
+        return { status: "found", value: gui };
+    }
+    if (timedOut)
+      promptedServices.add(service);
+    return { status: "locked" };
+  } catch {
+    return { status: "missing" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function runCommand(argv, timeoutMs = COMMAND_TIMEOUT_MS) {
+  const bin = resolveBinary(argv[0]);
+  if (!bin)
+    return null;
+  try {
+    const child = Bun.spawn([bin, ...argv.slice(1)], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+    try {
+      const output = await readCapped(child.stdout);
+      if (output === null)
+        child.kill();
+      const code = await child.exited;
+      return code === 0 && output !== null ? output.trim() : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+async function fromKeychain(service, accounts, parse) {
+  if (process.platform !== "darwin")
+    return null;
+  for (const account of accounts) {
+    const found = await readKeychain(service, account);
+    if (found.status === "locked")
+      return "locked";
+    if (found.status === "found") {
+      const signIn = parse(found.value);
+      if (signIn)
+        return signIn;
+    }
+  }
+  return null;
+}
+function keychainFound(result, source, account = null) {
+  if (result === null)
+    return [];
+  return [result === "locked" ? { source, locked: true, account } : { ...result, account: result.account ?? account, source }];
+}
+function keychainOrFile(keychain, file, source, account = null) {
+  const item = keychain && keychain !== "locked" ? keychain : null;
+  const fileIsLater = file != null && item != null && file.expiresAt != null && item.expiresAt != null && file.expiresAt > item.expiresAt;
+  if (item && !fileIsLater)
+    return keychainFound(item, source, account);
+  return file ? [{ ...file, account: file.account ?? account, source }] : keychainFound(keychain, source, account);
+}
+function unlockedSignIns(found) {
+  const now = Date.now();
+  const valid = found.filter((item) => !("locked" in item) && Boolean(item.token));
+  return valid.sort((a, b) => {
+    const aExpired = a.expiresAt !== null && a.expiresAt <= now ? 1 : 0;
+    const bExpired = b.expiresAt !== null && b.expiresAt <= now ? 1 : 0;
+    return aExpired - bExpired;
+  });
+}
+function claudeAccount(path) {
+  const oauth = record(record(parseJson(readText(path)))["oauthAccount"]);
+  const id = text(oauth["accountUuid"]);
+  return id ? { id, label: text(oauth["emailAddress"]), org: text(oauth["organizationUuid"]) } : null;
+}
+var CLAUDE_CODE_VERSION = "2.1.332";
+var VERSION = /^\d+\.\d+\.\d+$/;
+function claudeCodeVersion() {
+  const bin = resolveBinary("claude");
+  if (!bin)
+    return CLAUDE_CODE_VERSION;
+  try {
+    const real = realpathSync(bin);
+    for (const name of [basename2(real), basename2(dirname3(real))]) {
+      if (VERSION.test(name))
+        return name;
+    }
+    const version = text(record(parseJson(readText(join3(dirname3(real), "package.json"))))["version"]);
+    if (version && VERSION.test(version))
+      return version;
+  } catch {}
+  return CLAUDE_CODE_VERSION;
+}
+function claudeSignIn(source) {
+  const oauth = record(record(parseJson(source))["claudeAiOauth"]);
+  const token = text(oauth["accessToken"]);
+  return token ? { token, expiresAt: number(oauth["expiresAt"]), plan: text(oauth["subscriptionType"]) } : null;
+}
+async function getClaudeSignIns() {
+  const home = homedir3();
+  const user = process.env["USER"];
+  const homes = [{ source: "default", service: "Claude Code-credentials", dir: join3(home, ".claude"), config: join3(home, ".claude.json") }];
+  const extraDirs = [process.env["CLAUDE_CONFIG_DIR"], ...siblingDirs(home, ".claude-")].filter((d) => Boolean(d));
+  for (const dir of new Set(extraDirs)) {
+    const hash = createHash2("sha256").update(dir).digest("hex").slice(0, 8);
+    homes.push({ source: dir, service: `Claude Code-credentials-${hash}`, dir, config: join3(dir, ".claude.json") });
+  }
+  const found = await Promise.all(homes.map(async (h) => {
+    const account = claudeAccount(h.config);
+    const file = claudeSignIn(readText(join3(h.dir, ".credentials.json")));
+    const keychain = await fromKeychain(h.service, user ? [user, undefined] : [undefined], claudeSignIn);
+    return keychainOrFile(keychain, file, h.source, account);
+  }));
+  return unlockedSignIns(found.flat());
+}
+function codexSignIn(source) {
+  const tokens = record(record(parseJson(source))["tokens"]);
+  const token = text(tokens["access_token"]);
+  if (!token)
+    return null;
+  const claims = jwtClaims(token);
+  const auth = record(claims["https://api.openai.com/auth"]);
+  const workspace = text(tokens["account_id"]) ?? text(auth["chatgpt_account_id"]);
+  const email = text(record(claims["https://api.openai.com/profile"])["email"]) ?? text(jwtClaims(text(tokens["id_token"]) ?? "")["email"]);
+  const user = text(auth["chatgpt_user_id"]) ?? text(auth["user_id"]);
+  const id = text(auth["chatgpt_account_user_id"]) ?? (user || workspace ? [user, workspace].filter(Boolean).join("__") : email);
+  return {
+    token,
+    expiresAt: jwtExpiry(token),
+    plan: text(auth["chatgpt_plan_type"]),
+    chatgptAccount: workspace,
+    account: id ? { id, label: email } : null
+  };
+}
+async function getCodexSignIns() {
+  const home = homedir3();
+  const homes = [
+    process.env["CODEX_HOME"],
+    join3(home, ".config", "codex"),
+    join3(home, ".codex"),
+    ...siblingDirs(home, ".codex-")
+  ];
+  const found = [];
+  for (const dir of new Set(homes.filter((d) => Boolean(d)))) {
+    const signIn = codexSignIn(readText(join3(dir, "auth.json")));
+    if (signIn)
+      found.push({ ...signIn, source: dir });
+  }
+  if (found.length > 0)
+    return unlockedSignIns(found);
+  return unlockedSignIns(keychainFound(await fromKeychain("Codex Auth", [undefined], codexSignIn), "keychain"));
+}
+function antigravitySignIn(value) {
+  if (value === null)
+    return null;
+  const encoded = value.startsWith("go-keyring-base64:") ? Buffer.from(value.slice("go-keyring-base64:".length), "base64").toString("utf8") : value;
+  const root = record(parseJson(encoded));
+  const token = record(root["token"]);
+  const access = text(token["access_token"]);
+  if (!access)
+    return null;
+  const idToken = text(root["id_token"]);
+  const claims = idToken ? jwtClaims(idToken) : {};
+  const email = text(claims["email"]);
+  const sub = text(claims["sub"]);
+  const account = sub || email ? { id: sub ?? email, label: email } : null;
+  return { token: access, expiresAt: epochMs(token["expiry"]), account };
+}
+async function getAntigravitySignIns() {
+  const home = homedir3();
+  const dir = process.env["ANTIGRAVITY_APP_DATA_DIR"] || join3(home, ".gemini", "antigravity-cli");
+  const file = antigravitySignIn(readText(join3(dir, "antigravity-oauth-token")));
+  const keychain = await fromKeychain("gemini", ["antigravity"], antigravitySignIn);
+  return unlockedSignIns(keychainOrFile(keychain, file, "keychain"));
+}
+function cursorDatabase(home) {
+  return process.platform === "darwin" ? join3(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb") : join3(process.env["XDG_CONFIG_HOME"] || join3(home, ".config"), "Cursor", "User", "globalStorage", "state.vscdb");
+}
+function cursorAccount(token, email) {
+  const id = text(jwtClaims(token)["sub"]);
+  return id ? { id, label: email } : null;
+}
+function cursorAppSignIn(path) {
+  if (!existsSync2(path))
+    return null;
+  let db;
+  try {
+    db = new Database2(path, { readonly: true });
+    const value = (key) => text(db.query("SELECT value FROM ItemTable WHERE key = ? AND length(value) <= ?").get(key, MAX_READ_BYTES)?.value);
+    const token = value("cursorAuth/accessToken");
+    return token ? {
+      token,
+      expiresAt: jwtExpiry(token),
+      plan: value("cursorAuth/stripeMembershipType"),
+      account: cursorAccount(token, value("cursorAuth/cachedEmail"))
+    } : null;
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+async function fetchCursorProviders() {
+  const home = homedir3();
+  const app = cursorAppSignIn(cursorDatabase(home));
+  const cliEmail = text(record(record(parseJson(readText(join3(home, ".cursor", "cli-config.json"))))["authInfo"])["email"]);
+  const cli = await fromKeychain("cursor-access-token", [undefined], (value) => {
+    const token = text(value);
+    return token ? { token, expiresAt: jwtExpiry(token), account: cursorAccount(token, cliEmail) } : null;
+  });
+  let found;
+  if (!app)
+    found = keychainFound(cli, "cli");
+  else if (!cli || cli === "locked")
+    found = [{ ...app, source: "app" }];
+  else if (app.account?.id !== cli.account?.id)
+    found = [{ ...app, source: "app" }, { ...cli, source: "cli" }];
+  else {
+    found = (cli.expiresAt ?? 0) > (app.expiresAt ?? 0) ? [{ ...cli, plan: app.plan ?? null, account: app.account, source: "cli" }] : [{ ...app, source: "app" }];
+  }
+  const results = [];
+  for (const item of unlockedSignIns(found)) {
+    if (item.expiresAt !== null && item.expiresAt <= Date.now()) {
+      results.push({
+        id: "cursor",
+        account: item.account?.label ?? "",
+        plan: item.plan ?? null,
+        windows: [],
+        problem: "expired"
+      });
+      continue;
+    }
+    try {
+      const res = await fetch("https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${item.token}`,
+          "content-type": "application/json",
+          "connect-protocol-version": "1",
+          "user-agent": USER_AGENT
+        },
+        body: "{}",
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
+      });
+      if (res.status === 401 || res.status === 403) {
+        results.push({ id: "cursor", account: item.account?.label ?? "", plan: item.plan ?? null, windows: [], problem: "expired" });
+        continue;
+      }
+      if (!res.ok)
+        continue;
+      const body = record(await res.json());
+      const plan = record(body["planUsage"]);
+      const limit = number(plan["limit"]);
+      const remaining = number(plan["remaining"]);
+      const used = number(plan["totalPercentUsed"]) ?? (limit && remaining !== null ? (limit - remaining) / limit * 100 : null);
+      const resetsAt = isoTime(body["billingCycleEnd"]);
+      const windows = [
+        [used, null],
+        [number(plan["autoPercentUsed"]), "Cursor models"],
+        [number(plan["apiPercentUsed"]), "Other models"]
+      ].filter((entry) => entry[0] !== null).map(([share, scope]) => ({ kind: "month", scope, used_percent: percent(share), resets_at: resetsAt }));
+      const onDemandLimit = number(plan["onDemandLimit"]);
+      const onDemandUsed = number(plan["onDemandUsed"]);
+      const bonusCredits = number(body["bonusCredits"]) ?? number(body["credits"]);
+      let credits = null;
+      if (onDemandLimit !== null && onDemandLimit > 0) {
+        const usedPct = onDemandUsed !== null ? percent(onDemandUsed / onDemandLimit * 100) : null;
+        credits = {
+          label: "Extra usage",
+          balance: onDemandUsed !== null ? `$${(onDemandUsed / 100).toFixed(2)} / $${(onDemandLimit / 100).toFixed(2)}` : `$${(onDemandLimit / 100).toFixed(2)}`,
+          used_percent: usedPct
+        };
+      } else if (bonusCredits !== null && bonusCredits > 0) {
+        credits = { label: "Credits", balance: `${bonusCredits} credits`, used_percent: null };
+      }
+      results.push({
+        id: "cursor",
+        account: item.account?.label ?? "",
+        plan: item.plan ?? null,
+        windows,
+        credits,
+        problem: null
+      });
+    } catch {}
+  }
+  return results;
+}
+function copilotFileTokens(source) {
+  return Object.entries(record(parseJson(source))).flatMap(([host, entry]) => {
+    const token = host.startsWith("github.com") ? text(record(entry)["oauth_token"]) : null;
+    return token ? [{ token, login: text(record(entry)["user"]), editor: true }] : [];
+  });
+}
+async function ghTokens() {
+  const rawStatus = await runCommand(["gh", "auth", "status", "--hostname", "github.com", "--json", "hosts"], 2500);
+  const accounts = record(record(parseJson(rawStatus))["hosts"])["github.com"];
+  if (!Array.isArray(accounts)) {
+    const token = text(await runCommand(["gh", "auth", "token", "--hostname", "github.com"], 2000));
+    return token ? [{ token, login: null, editor: false }] : [];
+  }
+  const tokens = await Promise.all(accounts.map(async (entry) => {
+    const account = record(entry);
+    const login = text(account["login"]);
+    if (!login || account["state"] !== "success")
+      return null;
+    const fromEnv = ["GH_TOKEN", "GITHUB_TOKEN"].includes(text(account["tokenSource"]) ?? "");
+    const token = text(await runCommand(["gh", "auth", "token", "--hostname", "github.com", ...fromEnv ? [] : ["--user", login]], 2000));
+    return token ? { token, login, editor: false } : null;
+  }));
+  return tokens.filter((t) => t !== null);
+}
+function copilotWindow(value, scope, resetsAt) {
+  const quota = record(value);
+  const entitlement = number(quota["entitlement"]);
+  const left = number(quota["percent_remaining"]);
+  if (quota["unlimited"] === true || entitlement === null || entitlement <= 0 || left === null)
+    return null;
+  return { kind: "month", scope, used_percent: percent(100 - left), resets_at: resetsAt };
+}
+async function fetchCopilotProviders() {
+  const home = homedir3();
+  const dir = join3(process.env["XDG_CONFIG_HOME"] || join3(home, ".config"), "github-copilot");
+  const tokens = [
+    ...copilotFileTokens(readText(join3(dir, "apps.json"))),
+    ...copilotFileTokens(readText(join3(dir, "hosts.json"))),
+    ...await ghTokens()
+  ];
+  if (tokens.length === 0)
+    return [];
+  const editorAccounts = tokens.flatMap(({ login, editor }) => editor && login ? [login.toLowerCase()] : []);
+  const accounts = new Map;
+  const seen = new Set;
+  let unknown = 0;
+  for (const { token, login, editor } of tokens) {
+    if (seen.has(token))
+      continue;
+    seen.add(token);
+    const id = login?.toLowerCase() ?? `#${++unknown}`;
+    const acc = accounts.get(id) ?? { login, tokens: [], editor: false };
+    acc.tokens.push(token);
+    acc.editor ||= editor;
+    accounts.set(id, acc);
+  }
+  const results = [];
+  for (const [, { login, tokens: accountTokens, editor }] of accounts) {
+    let body = null;
+    let expired = false;
+    for (const token of accountTokens) {
+      try {
+        const res = await fetch("https://api.github.com/copilot_internal/user", {
+          headers: {
+            authorization: `token ${token}`,
+            accept: "application/json",
+            "user-agent": "GitHubCopilotChat/0.26.7",
+            "editor-version": "vscode/1.96.2",
+            "editor-plugin-version": "copilot-chat/0.26.7",
+            "x-github-api-version": "2025-04-01"
+          },
+          signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
+        });
+        if (res.status === 404)
+          continue;
+        if (res.status === 401 || res.status === 403) {
+          expired = true;
+          continue;
+        }
+        if (!res.ok)
+          break;
+        body = record(await res.json());
+        break;
+      } catch {}
+    }
+    if (!body) {
+      if (expired && editor) {
+        results.push({ id: "copilot", account: login ?? "", plan: null, windows: [], problem: "expired" });
+      }
+      continue;
+    }
+    const resetsAt = isoTime(body["quota_reset_date"]);
+    const snapshots = record(body["quota_snapshots"]);
+    const windows = [
+      copilotWindow(snapshots["premium_interactions"], "Premium", resetsAt),
+      copilotWindow(snapshots["chat"], "Chat", resetsAt),
+      copilotWindow(snapshots["completions"], "Completions", resetsAt)
+    ].filter((w) => w !== null);
+    const left = record(body["limited_user_quotas"]);
+    const monthly = record(body["monthly_quotas"]);
+    for (const [key, scope] of [
+      ["chat", "Chat"],
+      ["completions", "Completions"]
+    ]) {
+      const total = number(monthly[key]);
+      const remaining = number(left[key]);
+      if (total && total > 0 && remaining !== null && !windows.some((w) => w.scope === scope)) {
+        windows.push({
+          kind: "month",
+          scope,
+          used_percent: percent((total - remaining) / total * 100),
+          resets_at: isoTime(body["limited_user_reset_date"]) ?? resetsAt
+        });
+      }
+    }
+    const plan = text(body["access_type_sku"])?.includes("free") ? "free" : text(body["copilot_plan"]);
+    const resolvedLogin = text(body["login"]) ?? login;
+    const isEditorAccount = resolvedLogin !== null && editorAccounts.includes(resolvedLogin.toLowerCase());
+    if (plan === "free" && !editor && !isEditorAccount)
+      continue;
+    results.push({
+      id: "copilot",
+      account: resolvedLogin ?? "",
+      plan,
+      windows,
+      problem: null
+    });
+  }
+  return results;
+}
+var GROK_PERIOD_KINDS = {
+  USAGE_PERIOD_TYPE_DAILY: "day",
+  USAGE_PERIOD_TYPE_WEEKLY: "week",
+  USAGE_PERIOD_TYPE_MONTHLY: "month"
+};
+async function fetchGrokProviders() {
+  const home = homedir3();
+  const entries = Object.entries(record(parseJson(readText(join3(home, ".grok", "auth.json")))));
+  if (entries.length === 0)
+    return [];
+  const results = [];
+  for (const [, raw] of entries) {
+    const val = record(raw);
+    const token = text(val["key"]);
+    if (!token)
+      continue;
+    const email = text(val["email"]) ?? "";
+    const exp = epochMs(val["expires_at"] ?? val["expires"]);
+    if (exp !== null && exp <= Date.now()) {
+      results.push({ id: "grok", account: email, plan: null, windows: [], problem: "expired" });
+      continue;
+    }
+    try {
+      const res = await fetch("https://cli-chat-proxy.grok.com/v1/billing?format=credits", {
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-xai-token-auth": "xai-grok-cli",
+          accept: "application/json",
+          "user-agent": USER_AGENT
+        },
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
+      });
+      if (res.status === 401 || res.status === 403) {
+        results.push({ id: "grok", account: email, plan: null, windows: [], problem: "expired" });
+        continue;
+      }
+      if (!res.ok)
+        continue;
+      const body = record(await res.json());
+      const config = record(body["config"]);
+      const period = record(config["currentPeriod"]);
+      const stated = number(config["creditUsagePercent"]);
+      const knownKind = GROK_PERIOD_KINDS[text(period["type"]) ?? ""];
+      if (stated === null && knownKind === undefined)
+        continue;
+      const start = epochMs(period["start"]);
+      const end = epochMs(period["end"]);
+      const kind = knownKind ?? kindOf(start !== null && end !== null ? (end - start) / 1000 : null, "month");
+      results.push({
+        id: "grok",
+        account: email,
+        plan: null,
+        windows: [{ kind, scope: null, used_percent: percent(stated ?? 0), resets_at: isoTime(period["end"]) }],
+        problem: null
+      });
+    } catch {}
+  }
+  return results;
+}
+async function fetchOpencodeProviders() {
+  const home = homedir3();
+  const dir = join3(process.env["XDG_DATA_HOME"] || join3(home, ".local", "share"), "opencode");
+  const root = record(parseJson(readText(join3(dir, "auth.json"))));
+  let token = null;
+  for (const provider of ["opencode-go", "opencode"]) {
+    const entry = record(root[provider]);
+    if (entry["type"] === "api") {
+      token = text(entry["key"]);
+      if (token)
+        break;
+    }
+  }
+  if (!token)
+    token = text(process.env["OPENCODE_API_KEY"]);
+  if (!token)
+    return [];
+  try {
+    const res = await fetch("https://opencode.ai/zen/go/v1/usage", {
+      headers: { authorization: `Bearer ${token}`, accept: "application/json", "user-agent": USER_AGENT },
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
+    });
+    if (res.status === 403 || !res.ok)
+      return [];
+    const body = record(await res.json());
+    const usage = record(body["usage"]);
+    const windows = [];
+    for (const [key, kind] of [
+      ["rolling", "session"],
+      ["weekly", "week"],
+      ["monthly", "month"]
+    ]) {
+      const w = record(usage[key]);
+      const p = number(w["percent"]);
+      if (p !== null) {
+        windows.push({ kind, scope: null, used_percent: percent(p), resets_at: isoTime(w["resetsAt"]) });
+      }
+    }
+    return [{ id: "opencode", account: "", plan: text(body["plan"]) ?? "Go", windows, problem: null }];
+  } catch {
+    return [];
+  }
+}
+function piAgentDir(env = process.env, home = homedir3()) {
+  return env["PI_CODING_AGENT_DIR"] || join3(home, ".pi", "agent");
+}
+function openRouterKey(env = process.env, home = homedir3()) {
+  const entry = record(record(parseJson(readText(join3(piAgentDir(env, home), "auth.json"))))["openrouter"]);
+  const saved = entry["type"] === "api_key" ? text(entry["key"]) : null;
+  if (saved && !saved.startsWith("!")) {
+    const name = saved.replace(/^\$/, "");
+    const resolved = /^[A-Z_][A-Z0-9_]*$/.test(name) ? text(env[name]) : saved;
+    if (resolved)
+      return resolved;
+  }
+  return text(env["OPENROUTER_API_KEY"]);
+}
+var dollars = (value) => `$${value.toFixed(2)}`;
+function nextUtcMidnight(now) {
+  const day = new Date(now);
+  return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1)).toISOString();
+}
+function openRouterProvider(body, now = Date.now()) {
+  const data = record(record(body)["data"]);
+  const free = record(data["free_model_daily_requests"]);
+  const limit = number(free["limit"]);
+  const used = number(free["used"]) ?? (limit !== null ? limit - (number(free["remaining"]) ?? limit) : null);
+  if (limit === null || limit <= 0 || used === null)
+    return null;
+  const plan = limit >= 1000 ? `${String(limit).replace(/\B(?=(\d{3})+$)/g, ",")} free requests/day` : `${limit} free requests/day (1,000 after $10 of credits)`;
+  let credits = null;
+  const cap = number(data["limit"]);
+  if (cap !== null && cap > 0) {
+    const left = Math.max(0, number(data["limit_remaining"]) ?? cap);
+    const reset = text(data["limit_reset"]);
+    credits = {
+      label: reset ? `Key spend limit (${reset})` : "Key spend limit",
+      balance: `${dollars(left)} of ${dollars(cap)} left`,
+      used_percent: percent((cap - left) / cap * 100)
+    };
+  } else {
+    const month = number(data["usage_monthly"]);
+    if (month !== null && month > 0)
+      credits = { label: "Paid usage this month", balance: dollars(month), used_percent: null };
+  }
+  return {
+    id: "openrouter",
+    account: "",
+    plan,
+    windows: [{ kind: "day", scope: "free models", used_percent: percent(used / limit * 100), resets_at: nextUtcMidnight(now) }],
+    credits,
+    problem: null
+  };
+}
+async function fetchOpenRouterProviders() {
+  const key = openRouterKey();
+  if (!key)
+    return [];
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/key", {
+      headers: { authorization: `Bearer ${key}`, accept: "application/json", "user-agent": USER_AGENT },
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
+    });
+    if (res.status === 401 || res.status === 403) {
+      return [{ id: "openrouter", account: "", plan: null, windows: [], problem: "expired" }];
+    }
+    if (!res.ok)
+      return [];
+    const provider = openRouterProvider(await res.json());
+    return provider ? [provider] : [];
+  } catch {
+    return [];
+  }
+}
+function nvidiaRoutes(env = process.env, home = homedir3()) {
+  const routes = new Set(["nvidia", "nvidia-nim"]);
+  const providers = record(record(parseJson(readText(join3(piAgentDir(env, home), "models.json"))))["providers"]);
+  for (const [name, entry] of Object.entries(providers)) {
+    const url = text(record(entry)["baseUrl"]);
+    try {
+      if (url && /(^|\.)nvidia\.com$/.test(new URL(url).hostname))
+        routes.add(name);
+    } catch {}
+  }
+  return [...routes];
+}
+function compact(value) {
+  for (const [size, unit] of [[1e9, "B"], [1e6, "M"], [1000, "K"]]) {
+    if (value >= size)
+      return `${(value / size).toFixed(value >= size * 100 ? 0 : 1).replace(/\.0$/, "")}${unit}`;
+  }
+  return String(value);
+}
+var plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+function nvidiaProvider(today, week) {
+  if (!week)
+    return null;
+  const notes = [{ label: "Limit", value: "requests per minute (not published)" }];
+  if (today) {
+    notes.push({ label: "Today", value: `${plural(today.requests, "request")} \xB7 ${compact(today.input)} in \xB7 ${compact(today.output)} out` });
+    if (today.cacheRead > 0)
+      notes.push({ label: "Cached input today", value: compact(today.cacheRead) });
+    notes.push({ label: "Busiest minute today", value: plural(today.busiestMinute, "request") });
+    if (today.rateLimited > 0)
+      notes.push({ label: "Rate-limited today", value: plural(today.rateLimited, "time") });
+  } else {
+    notes.push({ label: "Today", value: "no requests yet" });
+  }
+  if (week.rateLimited > (today?.rateLimited ?? 0)) {
+    notes.push({ label: "Rate-limited in 7 days", value: plural(week.rateLimited, "time") });
+  }
+  return { id: "nvidia", account: "", plan: "Free, no daily cap", windows: [], notes, problem: null };
+}
+function fetchNvidiaProviders(now = Date.now()) {
+  const routes = nvidiaRoutes();
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  const provider = nvidiaProvider(routeActivity("pi", routes, midnight.getTime()), routeActivity("pi", routes, now - 7 * 86400000));
+  return provider ? [provider] : [];
+}
+async function fetchOtherProviders() {
+  const [cursor, copilot, grok, opencode, openrouter] = await Promise.all([
+    fetchCursorProviders(),
+    fetchCopilotProviders(),
+    fetchGrokProviders(),
+    fetchOpencodeProviders(),
+    fetchOpenRouterProviders()
+  ]);
+  return [...cursor, ...copilot, ...grok, ...opencode, ...openrouter, ...fetchNvidiaProviders()];
 }
 
 // src/refresh-policy.ts
@@ -3307,7 +3523,9 @@ var SAMPLE_NAMES = {
   cursor: "Cursor",
   copilot: "GitHub Copilot",
   grok: "Grok",
-  opencode: "OpenCode"
+  opencode: "OpenCode",
+  openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM"
 };
 var STALE_MS = 5 * 60000;
 var STALE_GRACE_MS = 2 * 60000;
@@ -3889,6 +4107,7 @@ var windowOf = (s) => s.p === "antigravity" ? windowLength(s.w) ?? s.w : s.w;
 var limitOf = (s) => `${s.p}\x00${s.g ?? ""}\x00${windowOf(s)}`;
 var ROLLING = MINUTE2;
 var CHARTED = new Set([5 * HOUR2, WEEK2]);
+var charted = (s, length) => CHARTED.has(length) || length === DAY2 && s.p === "openrouter";
 function readBurndowns(file = historyFile(), now = Date.now()) {
   return burndowns(readHistory(file, now - WEEK2 - DAY2), now);
 }
@@ -3932,7 +4151,7 @@ function burndowns(entries, now = Date.now()) {
     if (latest.t < latestRead.get(`${latest.s.p}\x00${accountOf(latest.s)}`))
       continue;
     const length = windowLength(latest.s.w);
-    if (!length || !CHARTED.has(length))
+    if (!length || !charted(latest.s, length))
       continue;
     const parsed = Date.parse(latest.s.reset ?? "");
     const quoted = parsed > 0 ? parsed : NaN;
@@ -4087,8 +4306,19 @@ var SHORT_NAMES = {
   antigravity: "AGY",
   grok: "Grok",
   copilot: "Copilot",
-  opencode: "OpenCode"
+  opencode: "OpenCode",
+  openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM"
 };
+function openRouterPart(report, always) {
+  const p = report.others?.find((entry) => entry.id === "openrouter");
+  const day = p?.windows.find((w) => w.kind === "day");
+  if (!p || p.problem || !day)
+    return null;
+  if (!always && day.used_percent <= 0)
+    return null;
+  return { id: "openrouter", name: SHORT_NAMES.openrouter, remaining: Math.max(0, 100 - Math.round(day.used_percent)), span: "day" };
+}
 function summaryParts(report) {
   const parts = [];
   if (report.claude) {
@@ -4119,11 +4349,22 @@ function summaryParts(report) {
       });
     }
   }
+  if (parts.length > 0) {
+    const openrouter = openRouterPart(report, false);
+    if (openrouter)
+      parts.push(openrouter);
+  }
   if (parts.length === 0 && report.others?.length) {
     for (const p of report.others) {
       const name = SHORT_NAMES[p.id] ?? p.id.charAt(0).toUpperCase() + p.id.slice(1);
       if (p.problem === "expired") {
         parts.push({ id: p.id, name, remaining: null, note: "auth expired" });
+        continue;
+      }
+      if (p.id === "openrouter") {
+        const openrouter = openRouterPart(report, true);
+        if (openrouter)
+          parts.push(openrouter);
         continue;
       }
       const sessionWindow = p.windows.find((w) => w.kind === "session") ?? p.windows[0];
@@ -4267,11 +4508,13 @@ var NAMES = {
   cursor: "Cursor",
   copilot: "GitHub Copilot",
   grok: "Grok",
-  opencode: "OpenCode"
+  opencode: "OpenCode",
+  openrouter: "OpenRouter",
+  nvidia: "NVIDIA NIM"
 };
 var LIGHT_WORD = { untapped: "untapped", "on-pace": "on pace", tight: "tight" };
 var ORDER = ["claude", "codex", "antigravity"];
-var shortLabel = (label) => String(label).replace(/\s+limit remaining$/i, "");
+var shortLabel = (label) => WINDOW_NAMES[label] ?? String(label).replace(/\s+limit remaining$/i, "");
 var DAY3 = 86400000;
 var MONTHS2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 var clock = (t) => {
@@ -4360,12 +4603,18 @@ function statusLines(report, now, width) {
     const title = [providerName(base), pool.name, account].filter(Boolean).join(" \xB7 ");
     const plan = pool.plan ? ` (${pool.plan})` : "";
     lines.push("", ...wrap(`${title}${plan}`, width, "  "));
-    if (!pool.windows.length) {
-      const problem = (own.others ?? []).find((p) => p.id === base)?.problem;
+    const other = (own.others ?? []).find((p) => p.id === base);
+    if (!pool.windows.length && !other?.notes?.length) {
+      const problem = other?.problem;
       lines.push(`  ${problem === "expired" ? "Sign-in expired" : problem ?? "No limits reported"}`);
     }
     for (const w of pool.windows)
       lines.push(...windowLines(w, width, now));
+    const credits = other?.credits;
+    if (credits?.balance)
+      lines.push(...wrap(`${credits.label || "Credits"}: ${credits.balance}`, width - 2, "    ").map((l, i) => i ? l : `  ${l}`));
+    for (const note of other?.notes ?? [])
+      lines.push(...wrap(`${note.label}: ${note.value}`, width - 2, "    ").map((l, i) => i ? l : `  ${l}`));
     const resetKey = `${base}\x00${pool.account ?? ""}`;
     if (!seenResets.has(resetKey)) {
       seenResets.add(resetKey);
@@ -4435,7 +4684,8 @@ function textReport({ report, burndowns = [], now = Date.now(), width = DEFAULT_
     return `Usage Monitor
 
 No allowance readings yet. Open Herdr with Usage Monitor installed, or sign in to a supported CLI, then try again.`;
-  const only = provider ? String(provider).toLowerCase() : null;
+  const asked = provider ? String(provider).toLowerCase() : null;
+  const only = { pi: "openrouter", nim: "nvidia" }[asked] ?? asked;
   const filtered = only ? {
     ...report,
     claude: only === "claude" ? report.claude : null,
