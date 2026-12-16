@@ -64,8 +64,9 @@ function metric(t, label, percent, caption, lit = { level: null }, amount = "", 
 }
 
 // A card and its rough height in rows, used to balance the columns.
-function card(t, title, subtitle, rows, weight = rows.length, compact = false) {
+function card(t, title, subtitle, rows, weight = rows.length, compact = false, provider = null) {
   return {
+    provider,
     weight: weight + 1,
     el: v_flex().gap(compact ? 3 : 6).p(compact ? 8 : 12).rounded(8).bg(t.surface).border(1).border_color(t.border)
       .child(div().font_semibold().text_size(compact ? 12 : 14).child(title))
@@ -77,15 +78,34 @@ function card(t, title, subtitle, rows, weight = rows.length, compact = false) {
 const COLUMN_MIN = 360;
 const GAP = 10;
 
-// As many columns as the dialog's width allows; each card goes to the shortest column.
-function columns(cards, width) {
-  const count = Math.max(1, Math.min(cards.length, Math.floor((width - 32 + GAP) / (COLUMN_MIN + GAP)) || 1));
+// Pi's providers: kept together at the top of the right-hand column, rather than spread to
+// wherever there's room.
+const PI_PROVIDERS = new Set(["openrouter", "nvidia"]);
+
+/** Which column each card goes in: Pi's cards first in the last column, each other to the shortest. */
+export function arrangeColumns(cards, count) {
   const cols = Array.from({ length: count }, () => ({ weight: 0, els: [] }));
-  for (const c of cards) {
+  if (count === 1) {
+    cols[0].els = cards.map((c) => c.el);
+    return cols;
+  }
+  const last = cols[count - 1];
+  for (const c of cards.filter((c) => PI_PROVIDERS.has(c.provider))) {
+    last.weight += c.weight;
+    last.els.push(c.el);
+  }
+  for (const c of cards.filter((c) => !PI_PROVIDERS.has(c.provider))) {
     const shortest = cols.reduce((a, b) => (b.weight < a.weight ? b : a));
     shortest.weight += c.weight;
     shortest.els.push(c.el);
   }
+  return cols;
+}
+
+// As many columns as the dialog's width allows.
+function columns(cards, width) {
+  const count = Math.max(1, Math.min(cards.length, Math.floor((width - 32 + GAP) / (COLUMN_MIN + GAP)) || 1));
+  const cols = arrangeColumns(cards, count);
   return h_flex().w_full().items_start().gap(GAP)
     .children(cols.map((col) => v_flex().flex_1().min_w(0).gap(GAP).children(col.els)));
 }
@@ -138,7 +158,7 @@ function providerCards(t, report, spares, compact = false) {
   const addCard = (id, title, subtitle, rows, weight = rows.length) => {
     const suggestion = suggestionSection(t, providerSuggestion(report, id), compact);
     const allRows = suggestion ? [...rows, suggestion] : rows;
-    cards.push(card(t, title, subtitle, allRows, suggestion ? weight + 1 : weight, compact));
+    cards.push(card(t, title, subtitle, allRows, suggestion ? weight + 1 : weight, compact, id));
   };
   const held = heldResets(report);
   const heldBy = (provider) => held.filter((entry) => entry.provider === provider);
@@ -370,7 +390,7 @@ function burndownView(t, report, state) {
     .map((c) => {
       const suggestion = suggestionSection(t, providerSuggestion(report, c.provider));
       const rows = suggestion ? [...c.rows, suggestion] : c.rows;
-      return card(t, c.title, "", rows, suggestion ? c.weight + 1 : c.weight);
+      return card(t, c.title, "", rows, suggestion ? c.weight + 1 : c.weight, false, c.provider);
     });
   const intro = div().text_size(11).text_color(t.muted)
     .child("The dot marks the latest allowance reading. The faint background tint shows elapsed time. "
