@@ -671,7 +671,7 @@ export default class UsageMonitor extends View {
           .when(collapsed && held.length > 0, (el) => el.child(div().absolute().top(-2).right(-3).size(7)
             .rounded_full().border(1).border_color(t.chrome).bg(RESET_COLOR))))
         .when(!collapsed, (el) => el.child(div().truncate().text_size(12)
-          .child(error && parts.length === 0 ? "Usage unavailable" : parts.length ? "5h session" : "Usage"))))
+          .child(error && parts.length === 0 ? "Usage unavailable" : parts.length ? readoutHeading(parts) : "Usage"))))
       // One row per provider: its logo, a bar filled to its 5h % left in its light's colour with
       // a tick where an even pace would be, then the figure and any held resets.
       .when(!collapsed && parts.length > 0, (el) => el.child(v_flex().pb(BOTTOM_PX).px(8).when(hasButton, (el) => el.px(4))
@@ -698,6 +698,12 @@ export default class UsageMonitor extends View {
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => togglePanel(panelOpen))
           .child(svg("mods/workspace-chrome/panel-right.svg").size(14)))));
   }
+}
+
+// What the rows measure: 5-hour sessions, with OpenRouter's free requests counted by the day.
+function readoutHeading(parts) {
+  const daily = parts.filter((part) => part.span === "day").length;
+  return daily === 0 ? "5h session" : daily === parts.length ? "Today" : "5h session · today";
 }
 
 // Fixed columns after each bar: "100%", then a reset mark with a count ("↻3").
@@ -744,6 +750,8 @@ const LOGOS = {
   claude: ["icons/claude.svg", false], codex: ["icons/codex.svg", false],
   antigravity: ["icons/antigravity.svg", false], cursor: ["icons/cursor.svg", true],
   copilot: ["icons/copilot.svg", true], grok: ["icons/grok.svg", true], opencode: ["icons/opencode.svg", true],
+  // OpenRouter is read with Pi's key, so it wears Pi's mark.
+  openrouter: ["icons/pi.svg", true],
 };
 
 function icon([path, tint]) {

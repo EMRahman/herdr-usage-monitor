@@ -7,7 +7,7 @@ import { historicalView } from "./historical.js";
 import { PROMPT_PROVIDERS } from "./prompt-providers.js";
 import { duration, formatInt, localTime, refreshDuration, sampleStatus, timed } from "./time.js";
 
-const PROVIDERS = { copilot: "GitHub Copilot", cursor: "Cursor", grok: "Grok", opencode: "OpenCode" };
+const PROVIDERS = { copilot: "GitHub Copilot", cursor: "Cursor", grok: "Grok", opencode: "OpenCode", openrouter: "OpenRouter" };
 const NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", ...PROVIDERS };
 
 function remaining(used) {

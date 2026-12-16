@@ -758,14 +758,86 @@ async function fetchOpencodeProviders() {
     return [];
   }
 }
+function piAgentDir(env = process.env, home = homedir()) {
+  return env["PI_CODING_AGENT_DIR"] || join(home, ".pi", "agent");
+}
+function openRouterKey(env = process.env, home = homedir()) {
+  const entry = record(record(parseJson(readText(join(piAgentDir(env, home), "auth.json"))))["openrouter"]);
+  const saved = entry["type"] === "api_key" ? text(entry["key"]) : null;
+  if (saved && !saved.startsWith("!")) {
+    const name = saved.replace(/^\$/, "");
+    const resolved = /^[A-Z_][A-Z0-9_]*$/.test(name) ? text(env[name]) : saved;
+    if (resolved)
+      return resolved;
+  }
+  return text(env["OPENROUTER_API_KEY"]);
+}
+var dollars = (value) => `$${value.toFixed(2)}`;
+function nextUtcMidnight(now) {
+  const day = new Date(now);
+  return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1)).toISOString();
+}
+function openRouterProvider(body, now = Date.now()) {
+  const data = record(record(body)["data"]);
+  const free = record(data["free_model_daily_requests"]);
+  const limit = number(free["limit"]);
+  const used = number(free["used"]) ?? (limit !== null ? limit - (number(free["remaining"]) ?? limit) : null);
+  if (limit === null || limit <= 0 || used === null)
+    return null;
+  const plan = limit >= 1000 ? `${String(limit).replace(/\B(?=(\d{3})+$)/g, ",")} free requests/day` : `${limit} free requests/day (1,000 after $10 of credits)`;
+  let credits = null;
+  const cap = number(data["limit"]);
+  if (cap !== null && cap > 0) {
+    const left = Math.max(0, number(data["limit_remaining"]) ?? cap);
+    const reset = text(data["limit_reset"]);
+    credits = {
+      label: reset ? `Key spend limit (${reset})` : "Key spend limit",
+      balance: `${dollars(left)} of ${dollars(cap)} left`,
+      used_percent: percent((cap - left) / cap * 100)
+    };
+  } else {
+    const month = number(data["usage_monthly"]);
+    if (month !== null && month > 0)
+      credits = { label: "Paid usage this month", balance: dollars(month), used_percent: null };
+  }
+  return {
+    id: "openrouter",
+    account: "",
+    plan,
+    windows: [{ kind: "day", scope: "free models", used_percent: percent(used / limit * 100), resets_at: nextUtcMidnight(now) }],
+    credits,
+    problem: null
+  };
+}
+async function fetchOpenRouterProviders() {
+  const key = openRouterKey();
+  if (!key)
+    return [];
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/key", {
+      headers: { authorization: `Bearer ${key}`, accept: "application/json", "user-agent": USER_AGENT },
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS)
+    });
+    if (res.status === 401 || res.status === 403) {
+      return [{ id: "openrouter", account: "", plan: null, windows: [], problem: "expired" }];
+    }
+    if (!res.ok)
+      return [];
+    const provider = openRouterProvider(await res.json());
+    return provider ? [provider] : [];
+  } catch {
+    return [];
+  }
+}
 async function fetchOtherProviders() {
-  const [cursor, copilot, grok, opencode] = await Promise.all([
+  const [cursor, copilot, grok, opencode, openrouter] = await Promise.all([
     fetchCursorProviders(),
     fetchCopilotProviders(),
     fetchGrokProviders(),
-    fetchOpencodeProviders()
+    fetchOpencodeProviders(),
+    fetchOpenRouterProviders()
   ]);
-  return [...cursor, ...copilot, ...grok, ...opencode];
+  return [...cursor, ...copilot, ...grok, ...opencode, ...openrouter];
 }
 
 // src/history/model-usage.ts
@@ -946,6 +1018,8 @@ function localLogs() {
   if (!process.env.ANTIGRAVITY_APP_DATA_DIR) {
     roots.push({ provider: "antigravity", path: join3(homedir3(), ".gemini", "antigravity", "brain") });
   }
+  const pi = process.env.PI_CODING_AGENT_DIR || join3(homedir3(), ".pi", "agent");
+  roots.push({ provider: "pi", path: process.env.PI_CODING_AGENT_SESSION_DIR || join3(pi, "sessions") });
   return roots;
 }
 var hash = (value) => createHash2("sha256").update(value).digest("hex");
@@ -1067,6 +1141,44 @@ function parseClaudeLine(line, cutoff, logId) {
     sessionId,
     sourceKind: tokens ? "usage" : "turn",
     tokens
+  };
+}
+function parsePiLine(line, cutoff, logId) {
+  if (!/"role"\s*:\s*"assistant"/.test(line))
+    return;
+  let event;
+  try {
+    event = object(JSON.parse(line));
+  } catch {
+    return;
+  }
+  const message = object(event?.message);
+  if (event?.type !== "message" || message?.role !== "assistant")
+    return;
+  const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+  if (!Number.isFinite(at) || at < cutoff)
+    return;
+  const id = label(event.id);
+  const model = label(typeof message.model === "string" ? message.model.replace(/^~/, "") : null);
+  if (!id || !model)
+    return;
+  const usage = object(message.usage);
+  const tokens = hasFiniteTokenField(usage, ["input", "output", "cacheRead", "cacheWrite"]) && usage ? {
+    input: toNonNegInt(usage.input),
+    output: toNonNegInt(usage.output),
+    cacheRead: toNonNegInt(usage.cacheRead),
+    cacheWrite: toNonNegInt(usage.cacheWrite),
+    reasoning: toNonNegInt(usage.reasoning)
+  } : null;
+  return {
+    id: hash(`${logId}:${id}`),
+    at,
+    model,
+    effort: label(message.thinkingLevel),
+    modelProvider: label(message.provider) ?? inferModelProvider(model, "unknown"),
+    sessionId: shortHash(`pi:${logId}`),
+    sourceKind: tokens && hasAnyTokens(tokens) ? "usage" : "turn",
+    tokens: tokens && hasAnyTokens(tokens) ? tokens : null
   };
 }
 function antigravityConversationId(filePath, logId) {
@@ -1442,7 +1554,7 @@ async function readLog(path, start, end, provider, cutoff, logId, codexState, ob
     let lineStart = 0;
     for (let newline = bytes.indexOf(10);newline >= 0; newline = bytes.indexOf(10, lineStart)) {
       const line = bytes.toString("utf8", lineStart, newline);
-      const entry = provider === "codex" ? parseCodexLine(line, cutoff, logId, codexState) : provider === "claude" ? parseClaudeLine(line, cutoff, logId) : parseAntigravityLine(line, cutoff, logId, convId);
+      const entry = provider === "codex" ? parseCodexLine(line, cutoff, logId, codexState) : provider === "claude" ? parseClaudeLine(line, cutoff, logId) : provider === "pi" ? parsePiLine(line, cutoff, logId) : parseAntigravityLine(line, cutoff, logId, convId);
       if (observe) {
         if (!observe(line, entry))
           return { usage, offset, interrupted: true };
@@ -1625,6 +1737,27 @@ function claudePromptObserver(logId, record) {
     return prompt;
   };
 }
+function piPromptObserver(logId, record) {
+  let active;
+  return (line, entry) => {
+    if (entry)
+      return active;
+    if (!/"role"\s*:\s*"user"/.test(line))
+      return;
+    const event = parsePromptEvent(line);
+    const message = object(event?.message);
+    if (event?.type !== "message" || message?.role !== "user")
+      return;
+    const content = message.content;
+    const text = Array.isArray(content) ? content.flatMap((item) => {
+      const part = object(item);
+      return part?.type === "text" ? [nonEmptyString(part.text)] : [];
+    }).join(`
+`).trim() : nonEmptyString(content);
+    const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+    active = record(`${logId}:${nonEmptyString(event.id) || `${at}:${hash(text)}`}`, at, text);
+  };
+}
 function antigravityPromptObserver(conversationId, record) {
   let active;
   return (line, entry) => {
@@ -1724,7 +1857,7 @@ async function readPrompts({ from, to, mode, provider: providerFilter = "all", g
         prompts.set(key, prompt);
         return prompt;
       };
-      const observe = provider === "codex" ? codexPromptObserver(state, id, record) : provider === "claude" ? claudePromptObserver(id, record) : antigravityPromptObserver(antigravityConversationId(path, id), record);
+      const observe = provider === "codex" ? codexPromptObserver(state, id, record) : provider === "claude" ? claudePromptObserver(id, record) : provider === "pi" ? piPromptObserver(id, record) : antigravityPromptObserver(antigravityConversationId(path, id), record);
       try {
         const cutoff = mode === "burndown" ? -Infinity : from;
         const { interrupted } = await readLog(path, 0, info.size, provider, cutoff, id, state, (line, entry) => {
@@ -3307,7 +3440,8 @@ var SAMPLE_NAMES = {
   cursor: "Cursor",
   copilot: "GitHub Copilot",
   grok: "Grok",
-  opencode: "OpenCode"
+  opencode: "OpenCode",
+  openrouter: "OpenRouter"
 };
 var STALE_MS = 5 * 60000;
 var STALE_GRACE_MS = 2 * 60000;
@@ -3889,6 +4023,7 @@ var windowOf = (s) => s.p === "antigravity" ? windowLength(s.w) ?? s.w : s.w;
 var limitOf = (s) => `${s.p}\x00${s.g ?? ""}\x00${windowOf(s)}`;
 var ROLLING = MINUTE2;
 var CHARTED = new Set([5 * HOUR2, WEEK2]);
+var charted = (s, length) => CHARTED.has(length) || length === DAY2 && s.p === "openrouter";
 function readBurndowns(file = historyFile(), now = Date.now()) {
   return burndowns(readHistory(file, now - WEEK2 - DAY2), now);
 }
@@ -3932,7 +4067,7 @@ function burndowns(entries, now = Date.now()) {
     if (latest.t < latestRead.get(`${latest.s.p}\x00${accountOf(latest.s)}`))
       continue;
     const length = windowLength(latest.s.w);
-    if (!length || !CHARTED.has(length))
+    if (!length || !charted(latest.s, length))
       continue;
     const parsed = Date.parse(latest.s.reset ?? "");
     const quoted = parsed > 0 ? parsed : NaN;
@@ -4087,8 +4222,18 @@ var SHORT_NAMES = {
   antigravity: "AGY",
   grok: "Grok",
   copilot: "Copilot",
-  opencode: "OpenCode"
+  opencode: "OpenCode",
+  openrouter: "OpenRouter"
 };
+function openRouterPart(report, always) {
+  const p = report.others?.find((entry) => entry.id === "openrouter");
+  const day = p?.windows.find((w) => w.kind === "day");
+  if (!p || p.problem || !day)
+    return null;
+  if (!always && day.used_percent <= 0)
+    return null;
+  return { id: "openrouter", name: SHORT_NAMES.openrouter, remaining: Math.max(0, 100 - Math.round(day.used_percent)), span: "day" };
+}
 function summaryParts(report) {
   const parts = [];
   if (report.claude) {
@@ -4119,11 +4264,22 @@ function summaryParts(report) {
       });
     }
   }
+  if (parts.length > 0) {
+    const openrouter = openRouterPart(report, false);
+    if (openrouter)
+      parts.push(openrouter);
+  }
   if (parts.length === 0 && report.others?.length) {
     for (const p of report.others) {
       const name = SHORT_NAMES[p.id] ?? p.id.charAt(0).toUpperCase() + p.id.slice(1);
       if (p.problem === "expired") {
         parts.push({ id: p.id, name, remaining: null, note: "auth expired" });
+        continue;
+      }
+      if (p.id === "openrouter") {
+        const openrouter = openRouterPart(report, true);
+        if (openrouter)
+          parts.push(openrouter);
         continue;
       }
       const sessionWindow = p.windows.find((w) => w.kind === "session") ?? p.windows[0];
@@ -4267,11 +4423,12 @@ var NAMES = {
   cursor: "Cursor",
   copilot: "GitHub Copilot",
   grok: "Grok",
-  opencode: "OpenCode"
+  opencode: "OpenCode",
+  openrouter: "OpenRouter"
 };
 var LIGHT_WORD = { untapped: "untapped", "on-pace": "on pace", tight: "tight" };
 var ORDER = ["claude", "codex", "antigravity"];
-var shortLabel = (label) => String(label).replace(/\s+limit remaining$/i, "");
+var shortLabel = (label) => WINDOW_NAMES[label] ?? String(label).replace(/\s+limit remaining$/i, "");
 var DAY3 = 86400000;
 var MONTHS2 = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 var clock = (t) => {
@@ -4366,6 +4523,9 @@ function statusLines(report, now, width) {
     }
     for (const w of pool.windows)
       lines.push(...windowLines(w, width, now));
+    const credits = (own.others ?? []).find((p) => p.id === base)?.credits;
+    if (credits?.balance)
+      lines.push(...wrap(`${credits.label || "Credits"}: ${credits.balance}`, width - 2, "    ").map((l, i) => i ? l : `  ${l}`));
     const resetKey = `${base}\x00${pool.account ?? ""}`;
     if (!seenResets.has(resetKey)) {
       seenResets.add(resetKey);
@@ -4435,7 +4595,8 @@ function textReport({ report, burndowns = [], now = Date.now(), width = DEFAULT_
     return `Usage Monitor
 
 No allowance readings yet. Open Herdr with Usage Monitor installed, or sign in to a supported CLI, then try again.`;
-  const only = provider ? String(provider).toLowerCase() : null;
+  const asked = provider ? String(provider).toLowerCase() : null;
+  const only = asked === "pi" ? "openrouter" : asked;
   const filtered = only ? {
     ...report,
     claude: only === "claude" ? report.claude : null,

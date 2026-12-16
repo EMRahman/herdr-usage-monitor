@@ -1,6 +1,6 @@
 ---
 name: usage-monitor
-description: "Show what's left of each AI subscription allowance (Claude Code, Codex, Antigravity, Cursor, GitHub Copilot, Grok, OpenCode) from Herdr's Usage Monitor, with reset times, pace, held resets and ASCII burndown graphs. Use when the user says /usage-monitor or /um, or asks how much usage, allowance or quota they have left, when a limit resets, or whether they're on pace."
+description: "Show what's left of each AI subscription allowance (Claude Code, Codex, Antigravity, Cursor, GitHub Copilot, Grok, OpenCode, OpenRouter's free models for Pi) from Herdr's Usage Monitor, with reset times, pace, held resets and ASCII burndown graphs. Use when the user says /usage-monitor or /um, or asks how much usage, allowance or quota they have left, when a limit resets, or whether they're on pace."
 ---
 
 # Usage Monitor
@@ -16,7 +16,7 @@ after it picks options:
 
 - nothing: every provider, with graphs;
 - a provider name (`claude`, `codex`, `antigravity` or `agy`, `cursor`, `copilot`, `grok`,
-  `opencode`): only that one, as `--provider=<id>`;
+  `opencode`, `openrouter` or `pi`): only that one, as `--provider=<id>` (`pi` is `openrouter`);
 - `status` or `brief` (also `no graph`): the limits, pace and resets without the burndown graphs,
   as `--no-graph`;
 - `refresh` or `now`: add `--refresh`, which asks every provider now instead of using readings

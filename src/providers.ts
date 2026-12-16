@@ -859,12 +859,103 @@ async function fetchOpencodeProviders(): Promise<GenericProvider[]> {
   }
 }
 
+// ---- OpenRouter (the key Pi signs in with) ----
+
+/** Pi's settings folder, as Pi itself finds it. */
+export function piAgentDir(env: Record<string, string | undefined> = process.env, home = homedir()): string {
+  return env["PI_CODING_AGENT_DIR"] || join(home, ".pi", "agent");
+}
+
+/**
+ * The OpenRouter key to read the allowance with: Pi's saved sign-in, else $OPENROUTER_API_KEY. Pi
+ * also takes the name of an environment variable in its place, so that's looked up. A key Pi gets
+ * by running a command ("!…") is left alone: this only reads, and never runs anything.
+ */
+export function openRouterKey(env: Record<string, string | undefined> = process.env, home = homedir()): string | null {
+  const entry = record(record(parseJson(readText(join(piAgentDir(env, home), "auth.json"))))["openrouter"]);
+  const saved = entry["type"] === "api_key" ? text(entry["key"]) : null;
+  if (saved && !saved.startsWith("!")) {
+    const name = saved.replace(/^\$/, "");
+    const resolved = /^[A-Z_][A-Z0-9_]*$/.test(name) ? text(env[name]) : saved;
+    if (resolved) return resolved;
+  }
+  return text(env["OPENROUTER_API_KEY"]);
+}
+
+const dollars = (value: number) => `$${value.toFixed(2)}`;
+
+/** The next midnight UTC, when OpenRouter's free-model count starts again. */
+function nextUtcMidnight(now: number): string {
+  const day = new Date(now);
+  return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() + 1)).toISOString();
+}
+
+/**
+ * OpenRouter's GET /api/v1/key as an allowance. The limit that matters on free (":free") models is
+ * requests per UTC day: 50, or 1,000 once the account has bought $10 of credits, so the limit it
+ * reports also says which tier the account is on. A spending cap set on the key shows as credits.
+ */
+export function openRouterProvider(body: unknown, now = Date.now()): GenericProvider | null {
+  const data = record(record(body)["data"]);
+  const free = record(data["free_model_daily_requests"]);
+  const limit = number(free["limit"]);
+  const used = number(free["used"]) ?? (limit !== null ? limit - (number(free["remaining"]) ?? limit) : null);
+  if (limit === null || limit <= 0 || used === null) return null;
+  const plan = limit >= 1000
+    ? `${String(limit).replace(/\B(?=(\d{3})+$)/g, ",")} free requests/day`
+    : `${limit} free requests/day (1,000 after $10 of credits)`;
+
+  let credits: GenericProvider["credits"] = null;
+  const cap = number(data["limit"]);
+  if (cap !== null && cap > 0) {
+    const left = Math.max(0, number(data["limit_remaining"]) ?? cap);
+    const reset = text(data["limit_reset"]);
+    credits = {
+      label: reset ? `Key spend limit (${reset})` : "Key spend limit",
+      balance: `${dollars(left)} of ${dollars(cap)} left`,
+      used_percent: percent(((cap - left) / cap) * 100),
+    };
+  } else {
+    const month = number(data["usage_monthly"]);
+    if (month !== null && month > 0) credits = { label: "Paid usage this month", balance: dollars(month), used_percent: null };
+  }
+
+  return {
+    id: "openrouter",
+    account: "",
+    plan,
+    windows: [{ kind: "day", scope: "free models", used_percent: percent((used / limit) * 100), resets_at: nextUtcMidnight(now) }],
+    credits,
+    problem: null,
+  };
+}
+
+async function fetchOpenRouterProviders(): Promise<GenericProvider[]> {
+  const key = openRouterKey();
+  if (!key) return [];
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/key", {
+      headers: { authorization: `Bearer ${key}`, accept: "application/json", "user-agent": USER_AGENT },
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return [{ id: "openrouter", account: "", plan: null, windows: [], problem: "expired" }];
+    }
+    if (!res.ok) return [];
+    const provider = openRouterProvider(await res.json());
+    return provider ? [provider] : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchOtherProviders(): Promise<GenericProvider[]> {
-  const [cursor, copilot, grok, opencode] = await Promise.all([
+  const [cursor, copilot, grok, opencode, openrouter] = await Promise.all([
     fetchCursorProviders(),
     fetchCopilotProviders(),
     fetchGrokProviders(),
     fetchOpencodeProviders(),
+    fetchOpenRouterProviders(),
   ]);
-  return [...cursor, ...copilot, ...grok, ...opencode];
+  return [...cursor, ...copilot, ...grok, ...opencode, ...openrouter];
 }

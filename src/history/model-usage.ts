@@ -12,7 +12,7 @@ const CODEX_TWIN_WINDOW_MS = 5 * 60_000;
 const MAX_CODEX_TURNS = 64;
 const MAX_CODEX_RESPONSE_KEYS = 64;
 
-export type Provider = "claude" | "codex" | "antigravity";
+export type Provider = "claude" | "codex" | "antigravity" | "pi";
 export type LogRoot = { provider: Provider; path: string };
 
 export interface TokenCounts {
@@ -117,6 +117,10 @@ export function localLogs(): LogRoot[] {
   if (!process.env.ANTIGRAVITY_APP_DATA_DIR) {
     roots.push({ provider: "antigravity", path: join(homedir(), ".gemini", "antigravity", "brain") });
   }
+  // Pi keeps its sessions where its own settings say: PI_CODING_AGENT_SESSION_DIR, else the
+  // sessions folder of PI_CODING_AGENT_DIR (~/.pi/agent).
+  const pi = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  roots.push({ provider: "pi", path: process.env.PI_CODING_AGENT_SESSION_DIR || join(pi, "sessions") });
   return roots;
 }
 
@@ -252,6 +256,54 @@ function parseClaudeLine(line: string, cutoff: number, logId: string): ModelUse 
     sessionId,
     sourceKind: tokens ? "usage" : "turn",
     tokens,
+  };
+}
+
+// ---- Pi ----
+
+// Pi writes one JSON line per message. A reply is {type: "message", message: {role: "assistant",
+// provider, model, usage: {input, output, cacheRead, cacheWrite, reasoning}, thinkingLevel}}, where
+// input leaves out cache reads, as in Claude Code's logs. Message ids are unique within a session
+// file, which is one session.
+function parsePiLine(line: string, cutoff: number, logId: string): ModelUse | undefined {
+  if (!/"role"\s*:\s*"assistant"/.test(line)) return;
+  let event: Record<string, unknown> | undefined;
+  try {
+    event = object(JSON.parse(line));
+  } catch {
+    return;
+  }
+  const message = object(event?.message);
+  if (event?.type !== "message" || message?.role !== "assistant") return;
+  const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+  if (!Number.isFinite(at) || at < cutoff) return;
+
+  const id = label(event.id);
+  // OpenRouter marks a model alias with "~" ("~z-ai/glm-latest:free").
+  const model = label(typeof message.model === "string" ? message.model.replace(/^~/, "") : null);
+  if (!id || !model) return;
+
+  const usage = object(message.usage);
+  const tokens: TokenCounts | null = hasFiniteTokenField(usage, ["input", "output", "cacheRead", "cacheWrite"]) && usage
+    ? {
+        input: toNonNegInt(usage.input),
+        output: toNonNegInt(usage.output),
+        cacheRead: toNonNegInt(usage.cacheRead),
+        cacheWrite: toNonNegInt(usage.cacheWrite),
+        reasoning: toNonNegInt(usage.reasoning),
+      }
+    : null;
+
+  return {
+    id: hash(`${logId}:${id}`),
+    at,
+    model,
+    effort: label(message.thinkingLevel),
+    modelProvider: label(message.provider) ?? inferModelProvider(model, "unknown"),
+    sessionId: shortHash(`pi:${logId}`),
+    // A failed request is logged with every count at 0: activity, but no usage.
+    sourceKind: tokens && hasAnyTokens(tokens) ? "usage" : "turn",
+    tokens: tokens && hasAnyTokens(tokens) ? tokens : null,
   };
 }
 
@@ -696,7 +748,9 @@ async function readLog(
         ? parseCodexLine(line, cutoff, logId, codexState)
         : provider === "claude"
           ? parseClaudeLine(line, cutoff, logId)
-          : parseAntigravityLine(line, cutoff, logId, convId);
+          : provider === "pi"
+            ? parsePiLine(line, cutoff, logId)
+            : parseAntigravityLine(line, cutoff, logId, convId);
       if (observe) {
         if (!observe(line, entry)) return { usage, offset, interrupted: true };
       } else if (entry) usage.push(entry);
@@ -895,6 +949,25 @@ function claudePromptObserver(logId: string, record: RecordPrompt): PromptObserv
   };
 }
 
+// A prompt is a user message; the replies that follow, up to the next one, are its activity.
+function piPromptObserver(logId: string, record: RecordPrompt): PromptObserver {
+  let active: PromptActivity | undefined;
+  return (line, entry) => {
+    if (entry) return active;
+    if (!/"role"\s*:\s*"user"/.test(line)) return;
+    const event = parsePromptEvent(line);
+    const message = object(event?.message);
+    if (event?.type !== "message" || message?.role !== "user") return;
+    const content = message.content;
+    const text = Array.isArray(content) ? content.flatMap((item) => {
+      const part = object(item);
+      return part?.type === "text" ? [nonEmptyString(part.text)] : [];
+    }).join("\n").trim() : nonEmptyString(content);
+    const at = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+    active = record(`${logId}:${nonEmptyString(event.id) || `${at}:${hash(text)}`}`, at, text);
+  };
+}
+
 function antigravityPromptObserver(conversationId: string, record: RecordPrompt): PromptObserver {
   let active: PromptActivity | undefined;
   return (line, entry) => {
@@ -987,6 +1060,7 @@ export async function readPrompts(
       };
       const observe = provider === "codex" ? codexPromptObserver(state, id, record)
         : provider === "claude" ? claudePromptObserver(id, record)
+        : provider === "pi" ? piPromptObserver(id, record)
         : antigravityPromptObserver(antigravityConversationId(path, id), record);
       try {
         const cutoff = mode === "burndown" ? -Infinity : from;

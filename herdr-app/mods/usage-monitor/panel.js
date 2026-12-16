@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { compactAllowances } from "./breakdown.js";
-import { burndownChart, PROVIDER_NAMES } from "./burndown.js";
+import { burndownChart, chartActivity, PROVIDER_NAMES } from "./burndown.js";
 import { sampleStatus } from "./time.js";
 
 export const PANEL_ID = "usage-monitor-panel";
@@ -12,6 +12,8 @@ const PROGRAM_PROVIDERS = new Map([
   ["cursor", "cursor"], ["cursor-agent", "cursor"],
   ["copilot", "copilot"], ["github-copilot", "copilot"],
   ["grok", "grok"], ["grok-cli", "grok"], ["opencode", "opencode"],
+  // Pi has no allowance of its own; its free OpenRouter requests are the one it spends.
+  ["pi", "openrouter"],
 ]);
 
 const HOUR = 3_600_000;
@@ -35,6 +37,9 @@ export function panelWindows(history, provider) {
   const sessions = active.filter((chart) => chart.length === 5 * HOUR);
   const weeks = active.filter((chart) => chart.length === 168 * HOUR);
   const pickWeekly = (list) => list.find((chart) => /\bweekly\b/i.test(chart.label)) ?? list[0];
+
+  // OpenRouter's one limit is its free requests for the day.
+  if (provider === "openrouter") return [active.find((chart) => chart.length === 24 * HOUR)];
 
   if (provider === "antigravity" && active.length) {
     const groups = [...new Set(active.map((chart) => chart.group))];
@@ -109,8 +114,8 @@ function burndownSection(t, state) {
 
   const now = Date.now();
   const windows = panelWindows(history, provider);
-  const activity = (history.modelUsage ?? []).filter((event) => event.provider === provider);
-  const fallbackLabels = ["5-hour", "Weekly"];
+  const activity = chartActivity(history.modelUsage, provider);
+  const fallbackLabels = provider === "openrouter" ? ["Daily"] : ["5-hour", "Weekly"];
   const multiGroup = provider === "antigravity" && new Set(windows.map((chart) => chart?.group)).size > 1;
   let lastGroup;
   for (const [index, chart] of windows.entries()) {

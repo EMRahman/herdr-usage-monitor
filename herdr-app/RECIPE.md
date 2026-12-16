@@ -2,7 +2,7 @@
 
 Track AI subscription allowances, burndown pace, and historical model & token
 usage in Herdr. Compare limits for Claude Code, Codex, Antigravity, Cursor,
-GitHub Copilot, Grok, and OpenCode. Click the sidebar readout for reset times,
+GitHub Copilot, Grok, OpenCode, and OpenRouter's free models (Pi). Click the sidebar readout for reset times,
 burndown charts that show how fast each allowance is draining, and local token
 history across models.
 
@@ -233,7 +233,7 @@ history across models.
   `config.json`'s `bun` (written by the installer), then `~/.bun/bin/bun`,
   `/opt/homebrew/bin/bun` and `/usr/local/bin/bun`.
 - **What it reads:** the bridge reads each provider CLI's local sign-in (Claude
-  Code, Codex, Antigravity, Cursor, Copilot, Grok, OpenCode) and asks their
+  Code, Codex, Antigravity, Cursor, Copilot, Grok, OpenCode, and Pi's OpenRouter key) and asks their
   usage endpoints over the network. It writes its cache to
   `~/.cache/herdr-usage-monitor/` and its history to
   `~/.local/share/herdr-usage-monitor/`.

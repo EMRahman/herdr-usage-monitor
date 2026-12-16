@@ -2,7 +2,7 @@
 
 **Track AI subscription allowances, burndown pace, and historical model & token usage in the [Herdr desktop app](https://herdr.dev).**
 
-Claude Code · Codex · Antigravity · Cursor · GitHub Copilot · Grok · OpenCode
+Claude Code · Codex · Antigravity · Cursor · GitHub Copilot · Grok · OpenCode · Pi (OpenRouter)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Herdr mod](https://img.shields.io/badge/Herdr-mod-2fbf71)](https://herdr.dev/gallery/?type=mods)
@@ -10,7 +10,7 @@ Claude Code · Codex · Antigravity · Cursor · GitHub Copilot · Grok · OpenC
 
 ![Usage Monitor shows Antigravity allowances for Gemini and for Claude and GPT, alongside Claude's burndown charts and historical token usage by model](herdr-app/preview.png)
 
-**Always on screen.** What's left of each subscription's 5-hour session sits at the bottom left of the Herdr app's sidebar, above Settings. Each coding agent gets a row with its logo, a bar showing what's left with a white tick for even pace, and the % left. Antigravity gets a row for each model group. The bar is green for untapped, yellow for on pace, and red for tight. A figure turns yellow at 30% or less and red at 10% or less. A blue ↻ after a figure means you hold a limit reset for that agent. Hover over an agent to see its limits and resets, and whether a reset is worth using soon (see [Spot unused allowance](#spot-unused-allowance)). When the sidebar is folded, a blue dot on the gauge stands in for the ↻.
+**Always on screen.** What's left of each subscription's 5-hour session sits at the bottom left of the Herdr app's sidebar, above Settings. Each coding agent gets a row with its logo, a bar showing what's left with a white tick for even pace, and the % left. Antigravity gets a row for each model group. On days you use OpenRouter's free models (from [Pi](https://pi.dev), say), OpenRouter gets a row too, for that day's free requests, and the heading reads **5h session · today**. The bar is green for untapped, yellow for on pace, and red for tight. A figure turns yellow at 30% or less and red at 10% or less. A blue ↻ after a figure means you hold a limit reset for that agent. Hover over an agent to see its limits and resets, and whether a reset is worth using soon (see [Spot unused allowance](#spot-unused-allowance)). When the sidebar is folded, a blue dot on the gauge stands in for the ↻.
 
 <img src="docs/herdr-app-sidebar.png" width="534" alt="Four 5-hour session rows in the Herdr sidebar. Claude has 62% left and one reset, Codex has 82% and three resets, and Antigravity has 64% for Gemini and 8% for Claude and GPT.">
 
@@ -61,7 +61,7 @@ Claude · 5h session: 52% left · on pace
    8:20 AM                       1:20 PM
 ```
 
-`/um codex` shows one provider, `/um status` or `/um brief` shows the limits, pace and resets without the graphs, `/um refresh` asks every provider now, and `/um wide` widens it to 80 columns. Agents can also run it on their own when you ask how much allowance is left. Pass `--no-skill` to the installer to leave the skills out.
+`/um codex` shows one provider (`/um pi` shows OpenRouter's free requests), `/um status` or `/um brief` shows the limits, pace and resets without the graphs, `/um refresh` asks every provider now, and `/um wide` widens it to 80 columns. Agents can also run it on their own when you ask how much allowance is left. Pass `--no-skill` to the installer to leave the skills out.
 
 The terminal plugin has been retired. If you installed it, remove its status command and shortcut from your terminal Herdr config and stop any linked plugin or standalone poller.
 
@@ -101,7 +101,9 @@ Switch to **History** (press <kbd>H</kbd>, or cycle with <kbd>Space</kbd>) to in
 
 Choose **Input & output** (or press <kbd>I</kbd> to switch from **By model**) to split both graphs by token type. Each bar stacks uncached input and output for one interval. With **Cache** on (<kbd>C</kbd>), prompt cache reads and writes form a third segment. Output includes reported reasoning tokens. On the line graph, choose **Cumulative** to see each type’s running count since the start of the period. The dashed line shows their combined total. Hover either graph for exact counts, or select a model in **Top models** to narrow both graphs.
 
-Click a bar or line interval to see up to five recent Claude Code, Codex, and Antigravity prompts and their matched token counts for that interval. Prompt details show the model and thinking effort when recorded. Prompt previews are read from available local session logs on click. SQLite stores the token counts and session metadata.
+Pi's sessions are counted too, by the model and provider each reply came from (OpenRouter, NVIDIA NIM, OpenAI and so on), so free tokens show up even though nothing is billed.
+
+Click a bar or line interval to see up to five recent Claude Code, Codex, Antigravity, and Pi prompts and their matched token counts for that interval. Prompt details show the model and thinking effort when recorded. Prompt previews are read from available local session logs on click. SQLite stores the token counts and session metadata.
 
 ## What it shows
 
@@ -111,16 +113,19 @@ Click a bar or line interval to see up to five recent Claude Code, Codex, and An
 | **Codex** | 5-hour and weekly limits, plus each reset credit with its expiry |
 | **Antigravity** | Every quota group (Gemini models, Claude & GPT models, Gemini 4 Argon) with reset times |
 | **Cursor, GitHub Copilot, Grok, OpenCode** | The session, daily, weekly or monthly limits and credits each one reports |
+| **OpenRouter** (Pi's sign-in, or `$OPENROUTER_API_KEY`) | Free-model (`:free`) requests used today against the daily limit, which resets at midnight UTC, and the key's spend limit if it has one |
 
 Providers you aren't signed in to are left out.
+
+**OpenRouter and Pi.** OpenRouter gives free models a daily request limit: 50 a day, or 1,000 a day once the account has bought $10 of credits. The limit OpenRouter reports for the key also says which tier you're on, so Usage Monitor shows it as "1,000 free requests/day" without you entering anything. It finds the key in Pi's `auth.json` (under `PI_CODING_AGENT_DIR` when set), including a key Pi names by environment variable, or else in `OPENROUTER_API_KEY`. A key Pi gets by running a command (`!…`) is skipped, as Usage Monitor never runs commands to sign in. Focus a Pi terminal and the right-hand panel shows OpenRouter's daily burndown, with Pi's requests to free models under the chart.
 
 ## Privacy
 
 - **Sign-ins are only read.** It reads each CLI's existing sign-in on your machine, from its config files or the macOS Keychain, and never changes them. The first time it runs, macOS may ask you to allow Keychain access.
-- **It connects only to the providers themselves:** Anthropic, OpenAI and ChatGPT, GitHub, Cursor, Google, Grok and OpenCode, to read your usage. It has no server of its own and sends nothing anywhere else.
+- **It connects only to the providers themselves:** Anthropic, OpenAI and ChatGPT, GitHub, Cursor, Google, Grok, OpenCode and OpenRouter, to read your usage. It has no server of its own and sends nothing anywhere else.
 - **Results are cached** in `~/.cache/herdr-usage-monitor/` and shared by the sidebar and breakdown, so the providers aren't asked on every check.
 - **History stays on your machine** in `~/.local/share/herdr-usage-monitor/history.sqlite` (under `$XDG_DATA_HOME` when set). Allowance readings and collected model activity are kept indefinitely. Allowance readings include the time, remaining percentage, reset time, and a hashed account identifier when available.
-- **Model activity & tokens** are recorded from local Codex, Claude Code and Antigravity session logs. SQLite stores the reported model ID, timestamp, reasoning effort when available, hashed event and session IDs, and token counts (uncached input, output, cache read, cache write, reasoning). Prompt text, response bodies, and file paths are never stored. Existing local logs are indexed newest-first in bounded slices so recent horizons appear immediately. Deleting `history.sqlite` while Herdr is closed clears the database; the next poll rebuilds history from remaining local logs.
+- **Model activity & tokens** are recorded from local Codex, Claude Code, Antigravity and Pi session logs. SQLite stores the reported model ID, timestamp, reasoning effort when available, hashed event and session IDs, and token counts (uncached input, output, cache read, cache write, reasoning). Prompt text, response bodies, and file paths are never stored. Existing local logs are indexed newest-first in bounded slices so recent horizons appear immediately. Deleting `history.sqlite` while Herdr is closed clears the database; the next poll rebuilds history from remaining local logs.
 
 ## Troubleshooting
 

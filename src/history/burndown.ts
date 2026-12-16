@@ -195,6 +195,8 @@ const limitOf = (s: Sample) => `${s.p}\u0000${s.g ?? ""}\u0000${windowOf(s)}`;
 // quotes a reset that rolls forward with every read until the first request.
 const ROLLING = MINUTE;
 const CHARTED = new Set([5 * HOUR, WEEK]);
+// OpenRouter's only limit is its free requests per UTC day, so that day is charted too.
+const charted = (s: Sample, length: number) => CHARTED.has(length) || (length === DAY && s.p === "openrouter");
 
 export function readBurndowns(file = historyFile(), now = Date.now()): Burndown[] {
   // The longest window is one week, and a chart's latest reading can be a day old.
@@ -244,7 +246,7 @@ export function burndowns(entries: Entry[], now = Date.now()): Burndown[] {
     if (now - latest.t > DAY) continue;
     if (latest.t < latestRead.get(`${latest.s.p}\u0000${accountOf(latest.s)}`)!) continue;
     const length = windowLength(latest.s.w);
-    if (!length || !CHARTED.has(length)) continue;
+    if (!length || !charted(latest.s, length)) continue;
     // Antigravity's epoch reset (saved before the fetcher dropped it) means no window running.
     const parsed = Date.parse(latest.s.reset ?? "");
     const quoted = parsed > 0 ? parsed : NaN;
