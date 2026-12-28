@@ -1,4 +1,5 @@
 // Local-time historical model & token aggregation over history.sqlite.
+import { addCost, emptyCost, priceLookup, type Cost } from "./prices.ts";
 import { existsSync } from "node:fs";
 import { historyFile, openHistoryDatabase } from "./db.ts";
 
@@ -23,6 +24,8 @@ export interface HistoricalBucket {
   future: boolean;
   total: number;
   cumulativeTotal: number;
+  cost?: Cost;
+  cumulativeCost?: Cost;
   input: number;
   output: number;
   cacheRead: number;
@@ -34,6 +37,7 @@ export interface HistoricalBucket {
 
 export interface HistoricalLeader {
   rank: number;
+  cost?: Cost;
   model: string;
   provider: string;
   providers: string[];
@@ -68,6 +72,7 @@ export interface HistoricalPayload {
     hasNext: boolean;
   };
   summary: {
+    cost?: Cost;
     totalTokens: number;
     prevTotalTokens: number | null;
     deltaPct: number | null;
@@ -381,6 +386,7 @@ function bucketIndexFor(buckets: BucketSpec[], timestamp: number): number {
 }
 
 interface RawUsageRow {
+  model_provider: string | null;
   provider: string;
   observed_at: number;
   model: string;
@@ -529,7 +535,7 @@ export function readHistorical(
     }
 
     const rows = db.query<RawUsageRow, Array<string | number>>(`
-      SELECT provider, observed_at, model, effort, session_id, source_kind,
+      SELECT provider, observed_at, model, ${cols.has("model_provider") ? "model_provider" : "NULL AS model_provider"}, effort, session_id, source_kind,
              input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
       FROM model_usage
       WHERE ${whereParts.join(" AND ")}
@@ -636,6 +642,7 @@ export function readHistorical(
     // Aggregate current window into buckets and per-model groups.
     const bucketAccum = win.buckets.map((spec) => ({
       spec,
+      cost: emptyCost(),
       total: 0,
       input: 0,
       output: 0,
@@ -646,6 +653,7 @@ export function readHistorical(
     }));
 
     interface ModelGroup {
+      cost: Cost;
       model: string;
       tokens: number;
       input: number;
@@ -661,6 +669,8 @@ export function readHistorical(
     const modelGroups = new Map<string, ModelGroup>();
     const allSessions = new Set<string>();
 
+    const estimate = priceLookup(db);
+    const cost = emptyCost();
     let totalTokens = 0;
     let inputTokens = 0;
     let outputTokens = 0;
@@ -682,6 +692,8 @@ export function readHistorical(
       const reasoning = row.reasoning_tokens ?? 0;
       const tokens = input + output + (includeCache ? cacheRead + cacheWrite : 0);
 
+      const eventCost = estimate(row, input, output, cacheRead, cacheWrite);
+      addCost(cost, eventCost);
       totalTokens += tokens;
       inputTokens += input;
       outputTokens += output;
@@ -694,6 +706,7 @@ export function readHistorical(
       let group = modelGroups.get(row.model);
       if (!group) {
         group = {
+          cost: emptyCost(),
           model: row.model,
           tokens: 0,
           input: 0,
@@ -708,6 +721,7 @@ export function readHistorical(
         };
         modelGroups.set(row.model, group);
       }
+      addCost(group.cost, eventCost);
       group.tokens += tokens;
       group.input += input;
       group.output += output;
@@ -724,6 +738,7 @@ export function readHistorical(
       const idx = bucketIndexFor(win.buckets, row.observed_at);
       if (idx >= 0) {
         const b = bucketAccum[idx]!;
+        addCost(b.cost, eventCost);
         b.total += tokens;
         b.input += input;
         b.output += output;
@@ -765,6 +780,7 @@ export function readHistorical(
     let maxModelCumulative = 0;
     let peakBucket: { label: string; tokens: number } | null = null;
 
+    const cumulativeCost = emptyCost();
     const buckets: HistoricalBucket[] = bucketAccum.map((b) => {
       const future = b.spec.startMs > now;
       const byModel: Record<string, number> = {};
@@ -786,6 +802,7 @@ export function readHistorical(
       }
 
       if (!future) {
+        addCost(cumulativeCost, b.cost);
         runningTotal += b.total;
         if (runningTotal > maxCumulativeTotal) maxCumulativeTotal = runningTotal;
         for (const name of seriesModels) {
@@ -815,6 +832,8 @@ export function readHistorical(
         axisLabel: b.spec.axisLabel,
         future,
         total: b.total,
+        cost: b.cost,
+        cumulativeCost: future ? emptyCost() : { ...cumulativeCost },
         cumulativeTotal: future ? 0 : runningTotal,
         input: b.input,
         output: b.output,
@@ -841,6 +860,7 @@ export function readHistorical(
 
       return {
         rank: i + 1,
+        cost: g.cost,
         model: g.model,
         provider: primaryProvider,
         providers: providersSorted.map(([p]) => p),
@@ -882,6 +902,7 @@ export function readHistorical(
         hasNext: offset < 0,
       },
       summary: {
+        cost,
         totalTokens,
         prevTotalTokens: summaryPrev,
         deltaPct: summaryChange.deltaPct,

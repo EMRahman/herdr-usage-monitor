@@ -324,6 +324,15 @@ function kpiStrip(t, data, colors, width) {
       tooltip: totalTip,
     },
     {
+      label: "EST. API COST",
+      value: s.cost && s.events ? costAmount(s.cost) : "—",
+      note: s.cost?.missing ? unpricedCalls(s.cost) : s.cost?.estimated ? "earliest known rates" : "USD · cache included",
+      tooltip: [
+        s.cost && s.events ? costLabel(s.cost) : "No usage",
+        "Equivalent API usage in USD, including cache reads and writes. Rates from Models.dev.",
+      ].join("\n"),
+    },
+    {
       label: "INPUT / OUTPUT",
       value: `${formatCompact(s.inputTokens)} / ${formatCompact(s.outputTokens)}`,
       note: s.reasoningTokens > 0
@@ -368,7 +377,7 @@ function kpiStrip(t, data, colors, width) {
       .when(Boolean(item.badge), (el) => el.child(item.badge)))
     .child(div().truncate().text_size(10.5).text_color(t.muted).child(item.note));
 
-  const perRow = (width || 1100) >= 880 ? 5 : (width || 1100) >= 580 ? 3 : 2;
+  const perRow = (width || 1100) >= 1050 ? 6 : (width || 1100) >= 580 ? 3 : 2;
   const rows = [];
   for (let i = 0; i < items.length; i += perRow) {
     const slice = items.slice(i, i + perRow);
@@ -462,6 +471,22 @@ function promptSelection(data, bucket, state) {
   }, cx);
 }
 
+function costAmount(cost) {
+  if (cost.missing && !cost.usd) return "—";
+  return cost.usd > 0 && cost.usd < 0.01 ? "<$0.01" : "$" + cost.usd.toFixed(2);
+}
+
+function unpricedCalls(cost) {
+  return formatInt(cost.missing) + (cost.missing === 1 ? " unpriced call" : " unpriced calls");
+}
+
+function costLabel(cost) {
+  const parts = [cost.missing && !cost.usd ? "API estimate unavailable" : "Est. API cost " + costAmount(cost)];
+  if (cost.estimated) parts.push("earliest known rates used");
+  if (cost.missing) parts.push(unpricedCalls(cost));
+  return parts.join(" · ");
+}
+
 function bucketTooltip(t, bucket, { names, colors, byType }, includeCache, cumulative = false, showPromptHint = false) {
   const valueTotal = cumulative ? bucket.cumulativeTotal : bucket.total;
   const values = cumulative ? bucket.cumulative : bucket.values;
@@ -477,6 +502,8 @@ function bucketTooltip(t, bucket, { names, colors, byType }, includeCache, cumul
         ? `${formatInt(valueTotal)} cumulative tokens`
         : `${formatInt(valueTotal)} tokens · ${formatInt(bucket.events)} ${bucket.events === 1 ? "call" : "calls"}`,
     ));
+    const cost = cumulative ? bucket.cumulativeCost : bucket.cost;
+    if (cost) rows.push(div().font_semibold().text_size(13).text_color(t.foreground).child(costLabel(cost)));
     if (!cumulative && !byType) {
       const parts = [
         `In ${formatCompact(bucket.input)}`,
@@ -754,6 +781,7 @@ function leaderboardCard(t, data, colors, state) {
       `In ${formatInt(entry.input)} · Out ${formatInt(entry.output)}${entry.reasoning ? ` (${formatInt(entry.reasoning)} reasoning)` : ""}`,
       `Cache read ${formatInt(entry.cacheRead)}${entry.cacheWrite ? ` · write ${formatInt(entry.cacheWrite)}` : ""}`,
       `${formatInt(entry.sessions)} sessions · ${formatInt(entry.events)} calls`,
+      entry.cost && costLabel(entry.cost),
       effortNote,
     ].filter(Boolean).join("\n");
 
@@ -774,6 +802,10 @@ function leaderboardCard(t, data, colors, state) {
       .child(v_flex().flex_none().items_end().gap(2)
         .child(div().text_size(12).font_semibold().text_color(t.foreground)
           .child(`${formatCompact(entry.tokens)} tokens`))
+        .when(Boolean(entry.cost), el => el.child(
+          div().text_size(12).font_semibold().text_color(t.foreground)
+            .child(`Est. API ${costAmount(entry.cost)}${entry.cost.missing && entry.cost.usd ? " (partial)" : ""}`)
+        ))
         .map((el) => {
           const badge = deltaBadge(t, entry.deltaKind, entry.deltaPct, entry.prevTokens);
           return badge ? el.child(badge) : el;

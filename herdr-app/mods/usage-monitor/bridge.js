@@ -59,7 +59,7 @@ import { Database } from "bun:sqlite";
 import { closeSync, mkdirSync, openSync } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
-var SCHEMA_VERSION = 2;
+var SCHEMA_VERSION = 3;
 function historyFile() {
   if (process.env.HERDR_USAGE_HISTORY_FILE)
     return process.env.HERDR_USAGE_HISTORY_FILE;
@@ -172,6 +172,16 @@ function openHistoryDatabase(file, readonly = false) {
             createV2Schema(db);
           else if (version === 1)
             migrateV1ToV2(db);
+          if (version < 3)
+            db.exec(`
+            CREATE TABLE IF NOT EXISTS api_prices (
+              route TEXT NOT NULL, model TEXT NOT NULL, effective_at INTEGER NOT NULL,
+              input REAL NOT NULL, output REAL NOT NULL, cache_read REAL NOT NULL, cache_write REAL NOT NULL,
+              PRIMARY KEY (route, model, effective_at)
+            );
+            CREATE TABLE IF NOT EXISTS price_check (id INTEGER PRIMARY KEY, checked_at INTEGER NOT NULL);
+            PRAGMA user_version = 3;
+          `);
         }).immediate();
       }
     }
@@ -2831,6 +2841,88 @@ async function fetchDetailedReport(options = {}) {
   return report;
 }
 
+// src/history/prices.ts
+var day = 86400000;
+var catalog = "https://models.dev/api.json";
+var emptyCost = () => ({ usd: 0, missing: 0, estimated: 0 });
+function addCost(total, part) {
+  total.usd += part.usd;
+  total.missing += part.missing;
+  total.estimated += part.estimated;
+}
+function savePrices(db, data, at) {
+  const latest = db.query("SELECT * FROM api_prices WHERE route = ? AND model = ? ORDER BY effective_at DESC LIMIT 1");
+  const insert = db.query("INSERT INTO api_prices VALUES (?, ?, ?, ?, ?, ?, ?)");
+  let valid = 0;
+  for (const [route, provider] of Object.entries(data)) {
+    for (const [model, entry] of Object.entries(provider?.models ?? {})) {
+      const rate = entry?.cost;
+      if (!rate)
+        continue;
+      const { input, output, cache_read = input, cache_write = input } = rate;
+      if (![input, output, cache_read, cache_write].every((n) => Number.isFinite(n) && n >= 0))
+        continue;
+      valid++;
+      const old = latest.get(route, model);
+      if (old && old.input === input && old.output === output && old.cache_read === cache_read && old.cache_write === cache_write)
+        continue;
+      insert.run(route, model, at, input, output, cache_read, cache_write);
+    }
+  }
+  if (!valid)
+    throw new Error("No usable API prices");
+}
+async function refreshPrices(file = historyFile()) {
+  const db = openHistoryDatabase(file);
+  try {
+    const now = Date.now();
+    const claim = db.run(`INSERT INTO price_check VALUES (1, ?)
+      ON CONFLICT(id) DO UPDATE SET checked_at = excluded.checked_at WHERE checked_at <= ?`, [now, now - day]);
+    if (!claim.changes)
+      return;
+    try {
+      const response = await fetch(catalog, { signal: AbortSignal.timeout(5000) });
+      if (!response.ok)
+        throw new Error(`Price catalog returned HTTP ${response.status}`);
+      const data = await response.json();
+      db.transaction(() => savePrices(db, data, Date.now())).immediate();
+    } catch (error) {
+      db.run("UPDATE price_check SET checked_at = ? WHERE checked_at = ?", [now - day + 3600000, now]);
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+}
+function priceLookup(db) {
+  const prices = new Map;
+  if (db.query("SELECT 1 FROM sqlite_schema WHERE name = 'api_prices'").get()) {
+    for (const price of db.query("SELECT * FROM api_prices ORDER BY effective_at DESC").all()) {
+      const key = price.route + "/" + price.model;
+      const history = prices.get(key) ?? [];
+      history.push(price);
+      prices.set(key, history);
+    }
+  }
+  return (row, input, output, read, write) => {
+    if (!(input + output + read + write))
+      return emptyCost();
+    const route = row.model_provider ?? (row.provider === "pi" ? row.model.split("/")[0] : null) ?? { codex: "openai", claude: "anthropic", antigravity: "google" }[row.provider];
+    const key = row.model.startsWith(route + "/") ? row.model : route + "/" + row.model;
+    if (key.startsWith("openrouter/") && key.endsWith(":free"))
+      return emptyCost();
+    const history = prices.get(key);
+    if (!history)
+      return { usd: 0, missing: 1, estimated: 0 };
+    const rate = history.find((p) => p.effective_at <= row.observed_at) ?? history[history.length - 1];
+    return {
+      usd: (input * rate.input + output * rate.output + read * rate.cache_read + write * rate.cache_write) / 1e6,
+      missing: 0,
+      estimated: Number(rate.effective_at > row.observed_at)
+    };
+  };
+}
+
 // src/history/historical.ts
 import { existsSync as existsSync4 } from "fs";
 var MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -3148,7 +3240,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
       params.push(modelFilter);
     }
     const rows = db.query(`
-      SELECT provider, observed_at, model, effort, session_id, source_kind,
+      SELECT provider, observed_at, model, ${cols.has("model_provider") ? "model_provider" : "NULL AS model_provider"}, effort, session_id, source_kind,
              input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens
       FROM model_usage
       WHERE ${whereParts.join(" AND ")}
@@ -3234,6 +3326,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
     }
     const bucketAccum = win.buckets.map((spec) => ({
       spec,
+      cost: emptyCost(),
       total: 0,
       input: 0,
       output: 0,
@@ -3244,6 +3337,8 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
     }));
     const modelGroups = new Map;
     const allSessions = new Set;
+    const estimate = priceLookup(db);
+    const cost = emptyCost();
     let totalTokens = 0;
     let inputTokens = 0;
     let outputTokens = 0;
@@ -3264,6 +3359,8 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
       const cacheWrite = row.cache_write_tokens ?? 0;
       const reasoning = row.reasoning_tokens ?? 0;
       const tokens = input + output + (includeCache ? cacheRead + cacheWrite : 0);
+      const eventCost = estimate(row, input, output, cacheRead, cacheWrite);
+      addCost(cost, eventCost);
       totalTokens += tokens;
       inputTokens += input;
       outputTokens += output;
@@ -3276,6 +3373,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
       let group = modelGroups.get(row.model);
       if (!group) {
         group = {
+          cost: emptyCost(),
           model: row.model,
           tokens: 0,
           input: 0,
@@ -3290,6 +3388,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
         };
         modelGroups.set(row.model, group);
       }
+      addCost(group.cost, eventCost);
       group.tokens += tokens;
       group.input += input;
       group.output += output;
@@ -3306,6 +3405,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
       const idx = bucketIndexFor(win.buckets, row.observed_at);
       if (idx >= 0) {
         const b = bucketAccum[idx];
+        addCost(b.cost, eventCost);
         b.total += tokens;
         b.input += input;
         b.output += output;
@@ -3339,6 +3439,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
     let maxCumulativeTotal = 0;
     let maxModelCumulative = 0;
     let peakBucket = null;
+    const cumulativeCost = emptyCost();
     const buckets = bucketAccum.map((b) => {
       const future = b.spec.startMs > now;
       const byModel = {};
@@ -3361,6 +3462,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
           maxModelBucket = other;
       }
       if (!future) {
+        addCost(cumulativeCost, b.cost);
         runningTotal += b.total;
         if (runningTotal > maxCumulativeTotal)
           maxCumulativeTotal = runningTotal;
@@ -3391,6 +3493,8 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
         axisLabel: b.spec.axisLabel,
         future,
         total: b.total,
+        cost: b.cost,
+        cumulativeCost: future ? emptyCost() : { ...cumulativeCost },
         cumulativeTotal: future ? 0 : runningTotal,
         input: b.input,
         output: b.output,
@@ -3410,6 +3514,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
       const efforts = effortSum > 0 ? [...g.efforts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([effort, weight]) => ({ effort, sharePct: round1(weight / effortSum * 100) })) : [];
       return {
         rank: i + 1,
+        cost: g.cost,
         model: g.model,
         provider: primaryProvider,
         providers: providersSorted.map(([p]) => p),
@@ -3449,6 +3554,7 @@ function readHistorical(options = {}, file = historyFile(), backfill = { pending
         hasNext: offset < 0
       },
       summary: {
+        cost,
         totalTokens,
         prevTotalTokens: summaryPrev,
         deltaPct: summaryChange.deltaPct,
@@ -4521,7 +4627,7 @@ var clock = (t) => {
   const d = new Date(t);
   return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
 };
-var day = (t) => `${MONTHS2[new Date(t).getMonth()]} ${new Date(t).getDate()}`;
+var day2 = (t) => `${MONTHS2[new Date(t).getMonth()]} ${new Date(t).getDate()}`;
 var providerName = (id) => NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
 function bar(pct, cells) {
   const filled = Math.max(0, Math.min(cells, Math.round(pct / 100 * cells)));
@@ -4669,7 +4775,7 @@ function graphLines(chart, width, now) {
   const nowCol = Math.round((now - chart.start) / span * cols);
   const axis = Array.from({ length: cols }, (_, c) => c === nowCol ? "^" : "-").join("");
   lines.push(`${" ".repeat(GUTTER - 1)}+${axis}`);
-  const end = (t) => chart.length < DAY3 ? clock(t) : day(t);
+  const end = (t) => chart.length < DAY3 ? clock(t) : day2(t);
   const from = end(chart.start);
   const to = end(chart.end);
   const room = cols + 1;
@@ -4748,6 +4854,9 @@ if (mode === "--history") {
   console.log(JSON.stringify({ burndowns, activeAccounts, modelUsage: readModelUsage(start, now) }));
   process.exit(0);
 }
+var checkPrices = () => refreshPrices().catch((error) => {
+  console.warn("Could not update API prices:", error instanceof Error ? error.message : error);
+});
 if (mode === "--historical") {
   const now = Date.now();
   const shouldSync = flagValue("sync") === "1";
@@ -4757,6 +4866,7 @@ if (mode === "--historical") {
       console.warn("Couldn't sync model usage:", error instanceof Error ? error.message : error);
       return null;
     });
+    await checkPrices();
     if (stats)
       backfill = { pendingFiles: stats.pendingFiles, totalFiles: stats.totalFiles };
   }
@@ -4773,9 +4883,11 @@ if (mode === "--historical") {
   process.exit(0);
 }
 if (mode !== "--cached") {
+  const prices = checkPrices();
   await syncModelUsage().catch((error) => {
     console.warn("Couldn't sync model usage:", error instanceof Error ? error.message : error);
   });
+  await prices;
 }
 var force = mode === "--refresh";
 var now = Date.now();
