@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export function historyFile(): string {
   if (process.env.HERDR_USAGE_HISTORY_FILE) return process.env.HERDR_USAGE_HISTORY_FILE;
@@ -129,6 +129,15 @@ export function openHistoryDatabase(file: string, readonly = false): Database {
           const version = schemaVersion(db);
           if (version === 0) createV2Schema(db);
           else if (version === 1) migrateV1ToV2(db);
+          if (version < 3) db.exec(`
+            CREATE TABLE IF NOT EXISTS api_prices (
+              route TEXT NOT NULL, model TEXT NOT NULL, effective_at INTEGER NOT NULL,
+              input REAL NOT NULL, output REAL NOT NULL, cache_read REAL NOT NULL, cache_write REAL NOT NULL,
+              PRIMARY KEY (route, model, effective_at)
+            );
+            CREATE TABLE IF NOT EXISTS price_check (id INTEGER PRIMARY KEY, checked_at INTEGER NOT NULL);
+            PRAGMA user_version = 3;
+          `);
         }).immediate();
       }
     }

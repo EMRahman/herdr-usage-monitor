@@ -1,5 +1,6 @@
 // JSON bridge for the desktop mod.
 import { fetchDetailedReport, getCachedReport, getRateLimitsAsync } from "../src/fetcher.ts";
+import { refreshPrices } from "../src/history/prices.ts";
 import { readHistorical, type Horizon } from "../src/history/historical.ts";
 import { accountId, accountNames, BURN_KEEP_MS, chartBurns, labelAccounts, readBurndowns, readHistory, recordReport,
   reportedCharts, withBurns } from "../src/history/burndown.ts";
@@ -51,6 +52,10 @@ if (mode === "--history") {
   process.exit(0);
 }
 
+const checkPrices = () => refreshPrices().catch(error => {
+  console.warn("Could not update API prices:", error instanceof Error ? error.message : error);
+});
+
 // --historical: aggregated local model & token usage across D / W / M / Y horizons.
 if (mode === "--historical") {
   const now = Date.now();
@@ -61,6 +66,7 @@ if (mode === "--historical") {
       console.warn("Couldn't sync model usage:", error instanceof Error ? error.message : error);
       return null;
     });
+    await checkPrices();
     if (stats) backfill = { pendingFiles: stats.pendingFiles, totalFiles: stats.totalFiles };
   }
   const offsetRaw = Number(flagValue("offset") ?? "0");
@@ -77,9 +83,11 @@ if (mode === "--historical") {
 }
 
 if (mode !== "--cached") {
+  const prices = checkPrices();
   await syncModelUsage().catch((error) => {
     console.warn("Couldn't sync model usage:", error instanceof Error ? error.message : error);
   });
+  await prices;
 }
 
 const force = mode === "--refresh";

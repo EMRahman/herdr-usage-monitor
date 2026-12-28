@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildHorizonWindow, readHistorical } from "../../src/history/historical.ts";
+import { savePrices } from "../../src/history/prices.ts";
 import { openHistoryDatabase } from "../../src/history/db.ts";
 
 function insertUsage(
@@ -312,6 +313,7 @@ describe("historical.js UI rendering", () => {
       const tree = historicalView(t, state);
 
       expect(tree).toBeTruthy();
+      expect(labels(findById(tree, "hist-leader-1")!)).toContain("Est. API —");
       // 2 models + 1 dashed total line = 3 painted PathBuilder paths!
       expect(paintedPaths).toHaveLength(3);
       expect(paintedPaths[0]!.ops.some((op: any) => op[0] === "dash_array")).toBe(true);
@@ -331,10 +333,10 @@ describe("historical.js UI rendering", () => {
       const split = historicalView(t, { ...state, lineMode: "cumulative" });
       const hoverLabels = (view: Element, id: string) => labels(findById(view, id)!.cardContent as Element);
       expect(hoverLabels(split, "hist-bar-w-0-1")).toEqual([
-        "Tue, Nov 24", "3,100 tokens · 1 call", "Input", "800 (25.8%)", "Output", "300 (9.7%)", "Prompt cache", "2,000 (64.5%)",
+        "Tue, Nov 24", "3,100 tokens · 1 call", "API estimate unavailable · 1 unpriced call", "Input", "800 (25.8%)", "Output", "300 (9.7%)", "Prompt cache", "2,000 (64.5%)",
       ]);
       expect(hoverLabels(split, "hist-line-w-0-cumulative-1")).toEqual([
-        "Tue, Nov 24", "9,500 cumulative tokens", "Input", "1,800 (18.9%)", "Output", "700 (7.4%)", "Prompt cache", "7,000 (73.7%)",
+        "Tue, Nov 24", "9,500 cumulative tokens", "API estimate unavailable · 2 unpriced calls", "Input", "1,800 (18.9%)", "Output", "700 (7.4%)", "Prompt cache", "7,000 (73.7%)",
       ]);
       expect(hoverLabels(split, "hist-line-w-0-cumulative-2")).toContain("Future time slot");
       const bar = findById(split, "hist-bar-w-0-1")!.triggerEl as Element;
@@ -353,7 +355,7 @@ describe("historical.js UI rendering", () => {
       paintedPaths.length = 0;
       const uncached = historicalView(t, { ...state, historical: filtered, includeCache: false, modelFilter: "gpt-6.2-sol" });
       expect(hoverLabels(uncached, "hist-line-w-0-models-1")).toEqual([
-        "Tue, Nov 24", "1,100 tokens · 1 call", "Input", "800 (72.7%)", "Output", "300 (27.3%)",
+        "Tue, Nov 24", "1,100 tokens · 1 call", "API estimate unavailable · 1 unpriced call", "Input", "800 (72.7%)", "Output", "300 (27.3%)",
       ]);
       expect(paintedPaths).toHaveLength(3);
 
@@ -393,4 +395,45 @@ describe("historical.js UI rendering", () => {
       delete (globalThis as any).window;
     }
   });
+});
+
+test("API estimates use dated rates, include hidden cache and accept earlier backfills", () => {
+  const dir = mkdtempSync(join(tmpdir(), "history-prices-"));
+  const file = join(dir, "history.sqlite");
+  const now = new Date(2026, 10, 24, 14, 30).getTime();
+  const hour = 3600000;
+  try {
+    const usage = { provider: "codex", model: "demo", input: 1000000, output: 1000000,
+      reasoning: 500000, cacheRead: 1000000, cacheWrite: 1000000 };
+    insertUsage(file, [
+      { ...usage, at: now - 2 * hour, id: "old" },
+      { ...usage, at: now - hour, id: "new" },
+      { ...usage, model: "unknown", at: now, id: "missing" },
+      { ...usage, provider: "pi", model: "openrouter/demo:free", at: now, id: "free" },
+    ]);
+    const db = openHistoryDatabase(file);
+    try {
+      const catalog = (input: number) => ({ openai: { models: {
+        demo: { cost: { input, output: 2, cache_read: 0.5, cache_write: 1.5 } },
+      } } });
+      savePrices(db, catalog(1), now - 90 * 60000);
+      savePrices(db, catalog(1), now - 80 * 60000);
+      savePrices(db, catalog(3), now - hour);
+      expect(db.query("SELECT * FROM api_prices").all()).toHaveLength(2);
+      const read = () => readHistorical({ horizon: "d", includeCache: false, now }, file);
+      expect(read().summary.cost).toEqual({ usd: 12, estimated: 1, missing: 1 });
+      db.run("INSERT INTO api_prices VALUES (?, ?, ?, 2, 2, 0.5, 1.5)", ["openai", "demo", now - 3 * hour]);
+      const result = read();
+      expect(result.summary.cost).toEqual({ usd: 13, estimated: 0, missing: 1 });
+      expect(result.leaderboard.entries.find(e => e.model === "demo")?.cost)
+        .toEqual({ usd: 13, estimated: 0, missing: 0 });
+      expect(readHistorical({ horizon: "d", model: "demo", now }, file).summary.cost?.usd).toBe(13);
+      expect(result.series.buckets[13]?.cost?.usd).toBe(7);
+      expect(result.series.buckets[14]?.cumulativeCost).toEqual(result.summary.cost);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
